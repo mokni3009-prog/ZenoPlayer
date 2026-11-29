@@ -245,6 +245,7 @@
     <string name="empty_list">Liste vide</string>
 
     <!-- Settings -->
+    <string name="settings">Paramètres</string>
     <string name="settings_playback">Lecture</string>
     <string name="settings_network">Réseau</string>
     <string name="settings_about">À propos</string>

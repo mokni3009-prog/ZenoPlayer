@@ -11,10 +11,10 @@ import android.content.Intent
 import android.os.Build
 import android.os.IBinder
 import androidx.core.app.NotificationCompat
-import com.zenoplayer.app.PlayerActivity
 import com.zenoplayer.app.R
 import com.zenoplayer.app.ZenoPlayerApp
 import com.zenoplayer.app.player.EngineState
+import com.zenoplayer.app.ui.PlayerActivity
 
 /**
  * Foreground playback service (plan §10): one MediaSession + one
