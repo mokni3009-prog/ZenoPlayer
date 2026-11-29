@@ -45,6 +45,12 @@ data class PlaylistSourceEntity(
     val username: String?,
     val password: String?,
     val enabled: Boolean = true,
+    /** Discovered counts from the last complete import — the exact
+     *  numbers shown to the user; loaded totals must match them. */
+    val channelCount: Int = 0,
+    val filmCount: Int = 0,
+    val seriesCount: Int = 0,
+    val epgProgramCount: Int = 0,
     val updatedAt: Long = System.currentTimeMillis()
 )
 
@@ -55,6 +61,24 @@ data class WatchHistoryEntity(
     val positionMs: Long,
     val durationMs: Long,
     val watchedAt: Long = System.currentTimeMillis()
+)
+
+/**
+ * EPG programme, stored COMPLETE (no truncation): every programme of
+ * every channel, full available time range. Loaded by SourceImporter
+ * from the list's XMLTV feed (x-tvg-url) or from the Stalker portal.
+ */
+@Entity(
+    tableName = "epg_programs",
+    indices = [androidx.room.Index(value = ["sourceId", "channelId", "startMs"])]
+)
+data class EpgProgramEntity(
+    @PrimaryKey(autoGenerate = true) val uid: Long = 0,
+    val sourceId: String,
+    val channelId: String,
+    val title: String,
+    val startMs: Long,
+    val stopMs: Long
 )
 
 @Dao
@@ -92,6 +116,27 @@ interface LibraryDao {
     @Query("DELETE FROM library_items WHERE sourceId = :sourceId")
     suspend fun deleteBySource(sourceId: String)
 
+    @Query("SELECT COUNT(*) FROM library_items WHERE sourceId = :sourceId AND kind = :kind")
+    suspend fun countBySourceAndKind(sourceId: String, kind: String): Int
+
+    @Query("SELECT COUNT(*) FROM library_items WHERE sourceId = :sourceId")
+    suspend fun countBySource(sourceId: String): Int
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertEpgAll(programs: List<EpgProgramEntity>)
+
+    @Query("SELECT COUNT(*) FROM epg_programs WHERE sourceId = :sourceId")
+    suspend fun countEpg(sourceId: String): Int
+
+    @Query("SELECT * FROM epg_programs WHERE sourceId = :sourceId AND channelId = :channelId ORDER BY startMs")
+    suspend fun epgForChannel(sourceId: String, channelId: String): List<EpgProgramEntity>
+
+    @Query("DELETE FROM epg_programs WHERE sourceId = :sourceId")
+    suspend fun deleteEpgBySource(sourceId: String)
+
+    @Query("UPDATE playlist_sources SET channelCount = :ch, filmCount = :f, seriesCount = :s, epgProgramCount = :epg WHERE id = :id")
+    suspend fun setSourceCounts(id: String, ch: Int, f: Int, s: Int, epg: Int)
+
     @Query("SELECT * FROM playlist_sources ORDER BY name")
     suspend fun sources(): List<PlaylistSourceEntity>
 
@@ -112,8 +157,11 @@ interface LibraryDao {
 }
 
 @Database(
-    entities = [LibraryItemEntity::class, PlaylistSourceEntity::class, WatchHistoryEntity::class],
-    version = 1,
+    entities = [
+        LibraryItemEntity::class, PlaylistSourceEntity::class,
+        WatchHistoryEntity::class, EpgProgramEntity::class
+    ],
+    version = 2,
     exportSchema = false
 )
 abstract class AppDatabase : RoomDatabase() {

@@ -88,25 +88,41 @@ object SelfTest {
             Check("mediastore", "Vidéos de l'appareil", Status.FAIL, e.message ?: "Erreur")
         }
 
-        // 5 — M3U parser + classifier.
+        // 5 — M3U parser + classifier + NO-DROP rule: duplicate names,
+        // duplicate URLs, missing logos and bare URLs are all kept;
+        // only an #EXTINF with no URL is counted as malformed.
         checks += try {
             val sample = """
-                #EXTM3U
+                #EXTM3U x-tvg-url="http://example.com/epg.xml"
                 #EXTINF:-1 tvg-logo="x" group-title="Cinéma",Film Test
                 http://example.com/film.mkv
                 #EXTINF:-1 group-title="Séries",Série S01E01
                 http://example.com/s01e01.mkv
                 #EXTINF:-1 group-title="Infos",Chaîne Test
                 http://example.com/live.m3u8
+                #EXTINF:-1 group-title="Cinéma",Film Test
+                http://example.com/film2.mkv
+                #EXTINF:-1 group-title="Infos",Chaîne Test 2
+                http://example.com/live.m3u8
+                http://example.com/autre-film.mp4
+                #EXTINF:-1 group-title="Infos",Sans URL
             """.trimIndent()
-            val entries = M3uParser.parse(sample)
+            val result = M3uParser.parse(sample.reader().buffered())
+            val entries = result.entries
             val cls = M3uParser.classify(entries)
-            if (entries.size == 3 && cls.films.size == 1 &&
-                cls.series.size == 1 && cls.channels.size == 1
+            if (entries.size == 6 && cls.films.size == 3 &&
+                cls.series.size == 1 && cls.channels.size == 2 &&
+                result.malformedLines == 1 &&
+                result.epgUrl == "http://example.com/epg.xml"
             ) {
-                Check("m3u", "Analyseur M3U", Status.PASS, "3 entrées classées")
+                Check("m3u", "Analyseur M3U", Status.PASS, "6 entrées, 0 perdue")
             } else {
-                Check("m3u", "Analyseur M3U", Status.FAIL, "Classement incorrect")
+                Check(
+                    "m3u", "Analyseur M3U", Status.FAIL,
+                    "entrées=${entries.size} films=${cls.films.size} " +
+                        "séries=${cls.series.size} chaînes=${cls.channels.size} " +
+                        "malformées=${result.malformedLines}"
+                )
             }
         } catch (e: Exception) {
             Check("m3u", "Analyseur M3U", Status.FAIL, e.message ?: "Erreur")

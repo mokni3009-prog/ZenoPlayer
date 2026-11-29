@@ -278,6 +278,17 @@
     <string name="add_list_mac_hint">Adresse MAC (Stalker)</string>
     <string name="add_list_portal_hint">URL du portail (Stalker)</string>
     <string name="add_list_type">Type de liste</string>
+    <!-- Import (complete load, no omissions) -->
+    <string name="ok">OK</string>
+    <string name="import_title">Ajout de la liste</string>
+    <string name="import_discovering">Découverte de la liste… %1$d ligne(s) scannée(s)</string>
+    <string name="import_discovered">Découvert : %1$d chaîne(s) · %2$d film(s) · %3$d série(s)</string>
+    <string name="import_loading">Chargement… %1$d / %2$d</string>
+    <string name="import_epg_loading">Chargement de l’EPG… %1$d programme(s)</string>
+    <string name="import_done">Chargé : %1$d chaîne(s) · %2$d film(s) · %3$d série(s)\nEPG : %4$d programme(s)</string>
+    <string name="import_mismatch">Attention : compteurs différents — %1$d découvert(s), %2$d chargé(s)</string>
+    <string name="import_malformed">%1$d ligne(s) sans URL ignorée(s)</string>
+    <string name="import_failed">Échec de l\\'import : %1$s</string>
     <string name="list_added">Liste ajoutée : %1$d chaîne(s), %2$d film(s), %3$d série(s)</string>
     <string name="list_add_failed">Impossible d\'ajouter cette liste</string>
     <string name="cancel">Annuler</string>

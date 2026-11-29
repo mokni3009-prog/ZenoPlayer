@@ -100,9 +100,15 @@ class ContentListActivity : FullScreenActivity() {
                 seriesId = null, season = null, episode = null
             )
             for (s in sources) {
+                // Exact discovered counts from the last complete import.
+                val counts = if (s.channelCount + s.filmCount + s.seriesCount > 0) {
+                    "${s.channelCount} ch · ${s.filmCount} f · ${s.seriesCount} s"
+                } else {
+                    s.kind
+                }
                 rows += LibraryItemEntity(
                     id = "hub-src-${s.id}", title = s.name,
-                    kind = "HUB", uri = "", category = s.kind,
+                    kind = "HUB", uri = "", category = counts,
                     posterUrl = null, posterPath = null, durationMs = 0,
                     year = null, synopsis = null, sourceId = null,
                     seriesId = null, season = null, episode = null

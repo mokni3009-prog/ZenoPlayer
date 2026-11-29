@@ -1,5 +1,7 @@
 package com.zenoplayer.app.data
 
+import java.io.BufferedReader
+
 /**
  * #EXTM3U parser + content classification (prototype decision 12:38).
  *
@@ -11,6 +13,16 @@ package com.zenoplayer.app.data
  *  - group-title containing "film/movie/سينما" or a video file
  *    extension (.mkv/.mp4/.avi) in a VOD group -> FILM
  *  - otherwise (live stream, no file extension) -> CHANNEL
+ *
+ * COMPLETE-LOAD RULE (no omissions): the parser NEVER silently drops
+ * an entry. Unusual characters, missing logos and duplicate names or
+ * duplicate URLs are all kept — every playable line becomes an entry.
+ * The only lines that cannot become entries are #EXTINF headers with
+ * no URL after them; those are COUNTED as malformed and reported to
+ * the caller (never hidden). Bare URL lines (no #EXTINF above them)
+ * become entries titled from the file name. Parsing is streaming
+ * (line by line, background thread, progress callback) so lists of
+ * tens of thousands of entries work without blocking the UI.
  */
 object M3uParser {
 
@@ -29,38 +41,108 @@ object M3uParser {
         val series: List<M3uEntry>
     )
 
+    /** Result of a full parse: every entry, plus what could not be one. */
+    data class ParseResult(
+        val entries: List<M3uEntry>,
+        /** #EXTINF headers with no playable URL after them. */
+        val malformedLines: Int,
+        /** XMLTV EPG feed declared by the list (#EXTM3U x-tvg-url). */
+        val epgUrl: String?
+    )
+
     private val SERIES_EPISODE = Regex("(?i)s\\d{1,2}e\\d{1,3}")
     private val VIDEO_EXT = Regex("(?i)\\.(mkv|mp4|avi|mov|webm|m4v|ts)$")
     private val SERIES_WORDS = listOf("série", "series", "مسلسل", "serie", "season")
     private val FILM_WORDS = listOf("film", "movie", "cinéma", "cinema", "vod", "فيلم")
+    private val URL_LIKE = Regex("(?i)^(https?|rtsp|rtmp|rtmps|mms|ftp|file)://.+")
 
-    fun parse(text: String): List<M3uEntry> {
+    /** Streaming parse: reads line by line, reports progress. */
+    fun parse(reader: BufferedReader, onProgress: (scanned: Int) -> Unit = {}): ParseResult {
         val entries = mutableListOf<M3uEntry>()
-        val lines = text.lines()
-        var i = 0
-        while (i < lines.size) {
-            val line = lines[i].trim()
-            if (line.startsWith("#EXTINF:")) {
-                val attrs = parseAttrs(line)
-                val title = line.substringAfterLast(",", "").trim()
-                    .ifEmpty { attrs["tvg-name"] ?: "Sans titre" }
-                val url = lines.getOrNull(i + 1)?.trim().orEmpty()
-                if (url.isNotEmpty() && !url.startsWith("#")) {
-                    entries += M3uEntry(
-                        title = title,
-                        url = url,
-                        logo = attrs["tvg-logo"],
-                        group = attrs["group-title"],
-                        tvgId = attrs["tvg-id"],
-                        kind = classify(title, url, attrs["group-title"])
-                    )
-                    i++
+        var malformed = 0
+        var epgUrl: String? = null
+        var scanned = 0
+        var pending: PendingExtinf? = null
+
+        reader.useLines { lines ->
+            for (raw in lines) {
+                val line = raw.trim()
+                scanned++
+                if (scanned % 200 == 0) onProgress(scanned)
+                if (line.isEmpty()) continue
+                when {
+                    line.startsWith("#EXTM3U") -> {
+                        epgUrl = parseAttrs(line)["x-tvg-url"]
+                            ?.takeIf { it.isNotBlank() } ?: epgUrl
+                        // An #EXTM3U header ends a pending entry with no URL.
+                        if (pending != null) { malformed++; pending = null }
+                    }
+                    line.startsWith("#EXTINF:") -> {
+                        // Previous #EXTINF never got its URL line.
+                        if (pending != null) malformed++
+                        pending = PendingExtinf(parseAttrs(line), line)
+                    }
+                    line.startsWith("#") -> {
+                        // Other directives (#EXTGRP, #EXTVLCOPT, …): a
+                        // pending #EXTINF with no URL yet is malformed.
+                        if (pending != null) { malformed++; pending = null }
+                    }
+                    else -> {
+                        // A URL line: it belongs to the pending #EXTINF,
+                        // or it is a bare URL (its own entry).
+                        val p = pending
+                        if (p != null) {
+                            val title = p.line.substringAfterLast(",", "").trim()
+                                .ifEmpty { p.attrs["tvg-name"] ?: "Sans titre" }
+                            entries += M3uEntry(
+                                title = title,
+                                url = line,
+                                logo = p.attrs["tvg-logo"],
+                                group = p.attrs["group-title"],
+                                tvgId = p.attrs["tvg-id"],
+                                kind = classify(title, line, p.attrs["group-title"])
+                            )
+                            pending = null
+                        } else if (looksLikeMediaUrl(line)) {
+                            val title = titleFromUrl(line)
+                            entries += M3uEntry(
+                                title = title,
+                                url = line,
+                                logo = null,
+                                group = null,
+                                tvgId = null,
+                                kind = classify(title, line, null)
+                            )
+                        }
+                    }
                 }
             }
-            i++
         }
-        return entries
+        if (pending != null) malformed++
+        onProgress(scanned)
+        return ParseResult(entries, malformed, epgUrl)
     }
+
+    private data class PendingExtinf(val attrs: Map<String, String>, val line: String)
+
+    private fun looksLikeMediaUrl(line: String): Boolean {
+        if (URL_LIKE.containsMatchIn(line)) return true
+        // Local path or bare file name with a media extension.
+        return VIDEO_EXT.containsMatchIn(line.substringBefore('?')) ||
+            line.endsWith(".m3u8", ignoreCase = true)
+    }
+
+    private fun titleFromUrl(url: String): String {
+        val name = url.substringAfterLast('/')
+            .substringBefore('?')
+            .substringBeforeLast('.', "")
+            .replace("%20", " ").replace('_', ' ').trim()
+        return name.ifEmpty { url }
+    }
+
+    /** In-memory parse (kept for the self-test and small inputs). */
+    fun parse(text: String): List<M3uEntry> =
+        parse(text.reader().buffered()).entries
 
     fun classify(entries: List<M3uEntry>): Classification {
         return Classification(

@@ -32,18 +32,12 @@ import com.zenoplayer.app.ZenoPlayerApp
 import com.zenoplayer.app.data.AppDatabase
 import com.zenoplayer.app.data.ContentKind
 import com.zenoplayer.app.data.LibraryItemEntity
-import com.zenoplayer.app.data.M3uParser
 import com.zenoplayer.app.data.MediaStoreRepository
-import com.zenoplayer.app.data.PlaylistSourceEntity
-import com.zenoplayer.app.data.StalkerClient
+import com.zenoplayer.app.data.SourceImporter
 import com.zenoplayer.app.player.PlaySource
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import okhttp3.OkHttpClient
-import okhttp3.Request
-import java.util.UUID
-import java.util.concurrent.TimeUnit
 
 /**
  * Library (prototype §1): hero Reprendre, 2:3 poster grid, search,
@@ -358,80 +352,123 @@ class MainActivity : FullScreenActivity() {
             Toast.makeText(this, R.string.list_add_failed, Toast.LENGTH_SHORT).show()
             return
         }
-        lifecycleScope.launch {
-            val text = withContext(Dispatchers.IO) {
-                try {
-                    val client = OkHttpClient.Builder()
-                        .connectTimeout(15, TimeUnit.SECONDS)
-                        .readTimeout(30, TimeUnit.SECONDS).build()
-                    val req = Request.Builder().url(url).build()
-                    client.newCall(req).execute().use { resp ->
-                        if (resp.isSuccessful) resp.body?.string() else null
-                    }
-                } catch (_: Exception) {
-                    null
-                }
-            }
-            if (text == null) {
-                Toast.makeText(this@MainActivity, R.string.list_add_failed, Toast.LENGTH_SHORT).show()
-                return@launch
-            }
-            importM3uText(name, text, kind = "M3U_URL", url = url)
+        importWithProgress { onProgress ->
+            SourceImporter.importM3uUrl(name, url, dao, onProgress)
         }
     }
 
     private fun importLocalM3u(uri: Uri) {
-        lifecycleScope.launch {
-            val text = withContext(Dispatchers.IO) {
-                contentResolver.openInputStream(uri)?.bufferedReader()?.readText()
-            }
-            if (text == null) {
-                Toast.makeText(this@MainActivity, R.string.list_add_failed, Toast.LENGTH_SHORT).show()
-                return@launch
-            }
-            importM3uText("Fichier local", text, kind = "M3U_FILE", url = uri.toString())
+        importWithProgress { onProgress ->
+            SourceImporter.importLocalM3u(this, uri, dao, onProgress)
         }
     }
 
-    private suspend fun importM3uText(name: String, text: String, kind: String, url: String) {
-        val entries = M3uParser.parse(text)
-        val cls = M3uParser.classify(entries)
-        val sourceId = UUID.randomUUID().toString()
-        val source = PlaylistSourceEntity(
-            id = sourceId, name = name, kind = kind, url = url,
-            mac = null, username = null, password = null
-        )
-        val entities = entries.map { e ->
-            LibraryItemEntity(
-                id = "src-$sourceId-${e.url.hashCode()}",
-                title = e.title,
-                kind = e.kind.name,
-                uri = e.url,
-                category = e.group,
-                posterUrl = e.logo,
-                posterPath = null,
-                durationMs = 0L,
-                year = null,
-                synopsis = null,
-                sourceId = sourceId,
-                seriesId = if (e.kind == ContentKind.SERIES) e.title else null,
-                season = null,
-                episode = null
+    /**
+     * Import with a progress dialog — the complete-load rule:
+     * discovery counts first, then every entry, then verification
+     * that loaded totals exactly match the discovered counts.
+     */
+    private fun importWithProgress(
+        block: suspend ((SourceImporter.ImportProgress) -> Unit) -> Unit
+    ) {
+        val density = resources.displayMetrics.density
+        val pad = (16 * density).toInt()
+        val layout = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(pad, pad, pad, pad)
+        }
+        val progressBar = ProgressBar(
+            this, null, android.R.attr.progressBarStyleHorizontal
+        ).apply { isIndeterminate = true; max = 100 }
+        val statusText = TextView(this).apply {
+            text = getString(R.string.import_discovering, 0)
+            setPadding(0, (12 * density).toInt(), 0, 0)
+        }
+        layout.addView(
+            progressBar,
+            LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
             )
+        )
+        layout.addView(
+            statusText,
+            LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            )
+        )
+        val dialog = AlertDialog.Builder(this)
+            .setTitle(R.string.import_title)
+            .setView(layout)
+            .setCancelable(false)
+            .create()
+        dialog.show()
+
+        val onProgress: (SourceImporter.ImportProgress) -> Unit = { p ->
+            runOnUiThread {
+                when (p) {
+                    is SourceImporter.ImportProgress.Discovering -> {
+                        progressBar.isIndeterminate = true
+                        statusText.text =
+                            getString(R.string.import_discovering, p.scanned)
+                    }
+                    is SourceImporter.ImportProgress.Discovered -> {
+                        progressBar.isIndeterminate = true
+                        statusText.text = getString(
+                            R.string.import_discovered,
+                            p.counts.channels, p.counts.films, p.counts.series
+                        )
+                    }
+                    is SourceImporter.ImportProgress.Loading -> {
+                        progressBar.isIndeterminate = false
+                        progressBar.max = p.total.coerceAtLeast(1)
+                        progressBar.progress = p.loaded
+                        statusText.text =
+                            getString(R.string.import_loading, p.loaded, p.total)
+                    }
+                    is SourceImporter.ImportProgress.EpgLoading -> {
+                        progressBar.isIndeterminate = true
+                        statusText.text =
+                            getString(R.string.import_epg_loading, p.loaded)
+                    }
+                    is SourceImporter.ImportProgress.Done -> {
+                        dialog.dismiss()
+                        val summary = getString(
+                            R.string.import_done,
+                            p.loaded.channels, p.loaded.films,
+                            p.loaded.series, p.loaded.epgPrograms
+                        )
+                        val extra = buildString {
+                            if (!p.exactMatch) append("\n").append(
+                                getString(
+                                    R.string.import_mismatch,
+                                    p.counts.total, p.loaded.total
+                                )
+                            )
+                            if (p.malformed > 0) append("\n").append(
+                                getString(R.string.import_malformed, p.malformed)
+                            )
+                        }
+                        AlertDialog.Builder(this)
+                            .setTitle(R.string.import_title)
+                            .setMessage(summary + extra)
+                            .setPositiveButton(R.string.ok, null)
+                            .show()
+                        loadLibrary()
+                    }
+                    is SourceImporter.ImportProgress.Failed -> {
+                        dialog.dismiss()
+                        Toast.makeText(
+                            this,
+                            getString(R.string.import_failed, p.message),
+                            Toast.LENGTH_LONG
+                        ).show()
+                    }
+                }
+            }
         }
-        withContext(Dispatchers.IO) {
-            dao.upsertSource(source)
-            dao.upsertAll(entities)
-        }
-        Toast.makeText(
-            this,
-            getString(
-                R.string.list_added,
-                cls.channels.size, cls.films.size, cls.series.size
-            ),
-            Toast.LENGTH_LONG
-        ).show()
-        loadLibrary()
+        lifecycleScope.launch { block(onProgress) }
     }
 
     private fun addStalker(name: String, portalUrl: String, mac: String) {
@@ -439,46 +476,8 @@ class MainActivity : FullScreenActivity() {
             Toast.makeText(this, R.string.list_add_failed, Toast.LENGTH_SHORT).show()
             return
         }
-        lifecycleScope.launch {
-            val token = StalkerClient.handshake(portalUrl, mac)
-            if (token == null) {
-                Toast.makeText(this@MainActivity, R.string.list_add_failed, Toast.LENGTH_SHORT).show()
-                return@launch
-            }
-            val channels = StalkerClient.channels(portalUrl, mac, token)
-            val sourceId = UUID.randomUUID().toString()
-            val source = PlaylistSourceEntity(
-                id = sourceId, name = name, kind = "STALKER", url = portalUrl,
-                mac = mac, username = null, password = null
-            )
-            val entities = channels.map { c ->
-                LibraryItemEntity(
-                    id = "src-$sourceId-${c.id}",
-                    title = c.name,
-                    kind = ContentKind.CHANNEL.name,
-                    uri = c.url,
-                    category = c.category,
-                    posterUrl = c.logo,
-                    posterPath = null,
-                    durationMs = 0L,
-                    year = null,
-                    synopsis = null,
-                    sourceId = sourceId,
-                    seriesId = null,
-                    season = null,
-                    episode = null
-                )
-            }
-            withContext(Dispatchers.IO) {
-                dao.upsertSource(source)
-                dao.upsertAll(entities)
-            }
-            Toast.makeText(
-                this@MainActivity,
-                getString(R.string.list_added, channels.size, 0, 0),
-                Toast.LENGTH_LONG
-            ).show()
-            loadLibrary()
+        importWithProgress { onProgress ->
+            SourceImporter.importStalker(name, portalUrl, mac, dao, onProgress)
         }
     }
 
