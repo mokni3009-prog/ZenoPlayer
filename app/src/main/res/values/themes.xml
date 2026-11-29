@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <style name="Theme.ZenoPlayer" parent="Theme.MaterialComponents.DayNight.NoActionBar">
+        <item name="android:windowBackground">@color/zeno_bg</item>
+        <item name="android:textColor">@color/zeno_text</item>
+        <item name="android:textColorSecondary">@color/zeno_text2</item>
+        <item name="colorPrimary">@color/zeno_cyan</item>
+        <item name="colorPrimaryDark">@color/zeno_navy</item>
+        <item name="colorAccent">@color/zeno_gold</item>
+        <item name="android:navigationBarColor">@color/zeno_bg</item>
+        <item name="android:statusBarColor">@android:color/transparent</item>
+        <item name="android:windowLightStatusBar">false</item>
+        <item name="android:windowLightNavigationBar">false</item>
+    </style>
+</resources>

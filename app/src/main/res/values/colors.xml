@@ -1,0 +1,32 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Zeno Player identity: dark navy + gold -> cyan neon gradient -->
+    <color name="zeno_bg">#03060F</color>
+    <color name="zeno_navy">#050A18</color>
+    <color name="zeno_navy2">#0A1633</color>
+    <color name="zeno_navy3">#0D1B3E</color>
+    <color name="zeno_panel">#0C1834</color>
+    <color name="zeno_gold">#FFB52E</color>
+    <color name="zeno_gold_light">#FFD25E</color>
+    <color name="zeno_gold2">#FFC95E</color>
+    <color name="zeno_cyan">#22D3EE</color>
+    <color name="zeno_cyan_light">#67E8F9</color>
+    <color name="zeno_text">#EDF2FA</color>
+    <color name="zeno_text2">#9DB0D4</color>
+    <color name="zeno_text3">#64769C</color>
+    <color name="zeno_red">#FF4D5E</color>
+    <color name="zeno_white">#FFFFFF</color>
+    <color name="zeno_black">#000000</color>
+
+    <!-- Short aliases used by layouts and code -->
+    <color name="bg">#03060F</color>
+    <color name="navy">#050A18</color>
+    <color name="navy2">#0A1633</color>
+    <color name="navy3">#0D1B3E</color>
+    <color name="gold">#FFB52E</color>
+    <color name="cyan">#22D3EE</color>
+    <color name="text_primary">#EDF2FA</color>
+    <color name="text_secondary">#9DB0D4</color>
+    <color name="text_muted">#64769C</color>
+    <color name="black">#000000</color>
+</resources>

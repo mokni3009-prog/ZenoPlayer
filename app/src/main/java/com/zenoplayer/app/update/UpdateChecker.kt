@@ -1,0 +1,140 @@
+package com.zenoplayer.app.update
+
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.net.Uri
+import android.os.Build
+import androidx.core.content.FileProvider
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import org.json.JSONObject
+import java.io.File
+import java.util.concurrent.TimeUnit
+
+/**
+ * In-app updater (plan §20, mirrored from Zeno Play): checks the
+ * GitHub releases of this repo, downloads the new APK and installs it
+ * — no uninstall, no manual download.
+ */
+object UpdateChecker {
+
+    private const val REPO = "mokni3009-prog/ZenoPlayer"
+    private const val API_URL = "https://api.github.com/repos/$REPO/releases/latest"
+
+    private val http = OkHttpClient.Builder()
+        .connectTimeout(10, TimeUnit.SECONDS)
+        .readTimeout(30, TimeUnit.SECONDS)
+        .build()
+
+    data class UpdateInfo(val versionName: String, val apkUrl: String, val size: Long)
+
+    /** Returns an update if the latest release is newer than [currentVersion]. */
+    suspend fun check(currentVersion: String): UpdateInfo? = withContext(Dispatchers.IO) {
+        try {
+            val req = Request.Builder().url(API_URL)
+                .header("Accept", "application/vnd.github+json")
+                .build()
+            http.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) return@withContext null
+                val json = JSONObject(resp.body?.string().orEmpty())
+                val tag = json.optString("tag_name").removePrefix("v")
+                if (tag.isBlank() || tag == currentVersion) return@withContext null
+                if (compareVersions(tag, currentVersion) <= 0) return@withContext null
+                val assets = json.optJSONArray("assets") ?: return@withContext null
+                for (i in 0 until assets.length()) {
+                    val a = assets.optJSONObject(i) ?: continue
+                    val name = a.optString("name")
+                    if (name.endsWith(".apk")) {
+                        return@withContext UpdateInfo(
+                            versionName = tag,
+                            apkUrl = a.optString("browser_download_url"),
+                            size = a.optLong("size")
+                        )
+                    }
+                }
+                null
+            }
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    suspend fun download(context: Context, url: String, onProgress: (Int) -> Unit): File? =
+        withContext(Dispatchers.IO) {
+            try {
+                val req = Request.Builder().url(url).build()
+                http.newCall(req).execute().use { resp ->
+                    if (!resp.isSuccessful) return@withContext null
+                    val total = resp.body?.contentLength() ?: -1L
+                    val file = File(context.cacheDir, "zeno-player-update.apk")
+                    resp.body?.byteStream()?.use { input ->
+                        file.outputStream().use { output ->
+                            val buffer = ByteArray(64 * 1024)
+                            var read: Int
+                            var done = 0L
+                            while (input.read(buffer).also { read = it } != -1) {
+                                output.write(buffer, 0, read)
+                                done += read
+                                if (total > 0) onProgress(((done * 100) / total).toInt())
+                            }
+                        }
+                    }
+                    file
+                }
+            } catch (_: Exception) {
+                null
+            }
+        }
+
+    fun install(context: Context, apk: File) {
+        val uri: Uri = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+            FileProvider.getUriForFile(
+                context, "${context.packageName}.fileprovider", apk
+            )
+        } else {
+            Uri.fromFile(apk)
+        }
+        val intent = Intent(Intent.ACTION_VIEW).apply {
+            setDataAndType(uri, "application/vnd.android.package-archive")
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+        context.startActivity(intent)
+    }
+
+    fun compareVersions(a: String, b: String): Int {
+        val pa = a.split('.').map { it.toIntOrNull() ?: 0 }
+        val pb = b.split('.').map { it.toIntOrNull() ?: 0 }
+        for (i in 0 until maxOf(pa.size, pb.size)) {
+            val x = pa.getOrElse(i) { 0 }
+            val y = pb.getOrElse(i) { 0 }
+            if (x != y) return x.compareTo(y)
+        }
+        return 0
+    }
+
+    fun currentVersion(context: Context): String {
+        return try {
+            context.packageManager
+                .getPackageInfo(context.packageName, 0).versionName ?: "1.0.0"
+        } catch (_: PackageManager.NameNotFoundException) {
+            "1.0.0"
+        }
+    }
+}
+
+/** Receives the install-completed broadcast after an update. */
+class UpdateInstallReceiver : BroadcastReceiver() {
+    override fun onReceive(context: Context, intent: Intent) {
+        if (intent.action == Intent.ACTION_MY_PACKAGE_REPLACED) {
+            // The app was updated — nothing to do; the new version runs.
+            CoroutineScope(Dispatchers.IO).launch { }
+        }
+    }
+}

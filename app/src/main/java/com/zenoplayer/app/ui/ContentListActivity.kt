@@ -1,0 +1,261 @@
+package com.zenoplayer.app.ui
+
+import android.content.Intent
+import android.os.Bundle
+import android.view.View
+import android.widget.TextView
+import android.widget.Toast
+import androidx.lifecycle.lifecycleScope
+import androidx.recyclerview.widget.GridLayoutManager
+import androidx.recyclerview.widget.LinearLayoutManager
+import androidx.recyclerview.widget.RecyclerView
+import com.zenoplayer.app.FullScreenActivity
+import com.zenoplayer.app.R
+import com.zenoplayer.app.ZenoPlayerApp
+import com.zenoplayer.app.data.AppDatabase
+import com.zenoplayer.app.data.ContentKind
+import com.zenoplayer.app.data.LibraryItemEntity
+import com.zenoplayer.app.data.MediaStoreRepository
+import com.zenoplayer.app.player.PlaySource
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+
+/**
+ * Content lists (prototype §3 + decision 12:38): the Flux TV hub
+ * splits list content into THREE separate interfaces — Chaînes,
+ * Films, Séries — plus the Explorer (device folders + LAN + open
+ * stream). No demo content: the real app only shows the user's own
+ * lists and videos.
+ */
+class ContentListActivity : FullScreenActivity() {
+
+    companion object {
+        const val EXTRA_KIND = "kind"
+        const val KIND_HUB = "hub"
+        const val KIND_CHANNELS = "channels"
+        const val KIND_FILMS = "films"
+        const val KIND_SERIES = "series"
+        const val KIND_EXPLORER = "explorer"
+    }
+
+    private lateinit var dao: com.zenoplayer.app.data.LibraryDao
+    private lateinit var list: RecyclerView
+    private lateinit var emptyText: TextView
+    private lateinit var titleView: TextView
+
+    private val posterAdapter = LibraryAdapter { openItem(it) }
+    private val channelAdapter = ChannelAdapter { openItem(it) }
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        setContentView(R.layout.activity_content_list)
+        dao = AppDatabase.get(this).libraryDao()
+
+        list = findViewById(R.id.contentList)
+        emptyText = findViewById(R.id.emptyText)
+        titleView = findViewById(R.id.listTitle)
+        findViewById<View>(R.id.btnBack).setOnClickListener { finish() }
+
+        when (intent.getStringExtra(EXTRA_KIND) ?: KIND_HUB) {
+            KIND_CHANNELS -> showChannels()
+            KIND_FILMS -> showFilms()
+            KIND_SERIES -> showSeries()
+            KIND_EXPLORER -> showExplorer()
+            else -> showHub()
+        }
+    }
+
+    private fun showHub() {
+        titleView.text = getString(R.string.tab_tv)
+        list.layoutManager = LinearLayoutManager(this)
+        lifecycleScope.launch {
+            val items = withContext(Dispatchers.IO) { dao.all() }
+            val channels = items.count { it.kind == ContentKind.CHANNEL.name }
+            val films = items.count { it.kind == ContentKind.FILM.name }
+            val series = items.filter {
+                it.kind == ContentKind.SERIES.name || it.kind == ContentKind.EPISODE.name
+            }.mapNotNull { it.seriesId }.distinct().size
+            val sources = withContext(Dispatchers.IO) { dao.sources() }
+            val rows = mutableListOf<LibraryItemEntity>()
+            rows += LibraryItemEntity(
+                id = "hub-channels", title = getString(R.string.channels),
+                kind = "HUB", uri = "", category = "$channels chaîne(s)",
+                posterUrl = null, posterPath = null, durationMs = 0,
+                year = null, synopsis = null, sourceId = null,
+                seriesId = null, season = null, episode = null
+            )
+            rows += LibraryItemEntity(
+                id = "hub-films", title = getString(R.string.films),
+                kind = "HUB", uri = "", category = "$films film(s)",
+                posterUrl = null, posterPath = null, durationMs = 0,
+                year = null, synopsis = null, sourceId = null,
+                seriesId = null, season = null, episode = null
+            )
+            rows += LibraryItemEntity(
+                id = "hub-series", title = getString(R.string.series),
+                kind = "HUB", uri = "", category = "$series série(s)",
+                posterUrl = null, posterPath = null, durationMs = 0,
+                year = null, synopsis = null, sourceId = null,
+                seriesId = null, season = null, episode = null
+            )
+            for (s in sources) {
+                rows += LibraryItemEntity(
+                    id = "hub-src-${s.id}", title = s.name,
+                    kind = "HUB", uri = "", category = s.kind,
+                    posterUrl = null, posterPath = null, durationMs = 0,
+                    year = null, synopsis = null, sourceId = null,
+                    seriesId = null, season = null, episode = null
+                )
+            }
+            list.adapter = channelAdapter
+            channelAdapter.submit(rows)
+            emptyText.visibility = if (rows.isEmpty()) View.VISIBLE else View.GONE
+        }
+    }
+
+    private fun showChannels() {
+        titleView.text = getString(R.string.channels)
+        list.layoutManager = LinearLayoutManager(this)
+        list.adapter = channelAdapter
+        lifecycleScope.launch {
+            val items = withContext(Dispatchers.IO) {
+                dao.byKind(ContentKind.CHANNEL.name)
+            }
+            channelAdapter.submit(items)
+            emptyText.visibility = if (items.isEmpty()) View.VISIBLE else View.GONE
+        }
+    }
+
+    private fun showFilms() {
+        titleView.text = getString(R.string.films)
+        list.layoutManager = GridLayoutManager(this, 3)
+        list.adapter = posterAdapter
+        lifecycleScope.launch {
+            val items = withContext(Dispatchers.IO) {
+                dao.byKind(ContentKind.FILM.name)
+            }
+            posterAdapter.submit(items)
+            emptyText.visibility = if (items.isEmpty()) View.VISIBLE else View.GONE
+        }
+    }
+
+    private fun showSeries() {
+        titleView.text = getString(R.string.series)
+        list.layoutManager = LinearLayoutManager(this)
+        list.adapter = channelAdapter
+        lifecycleScope.launch {
+            val items = withContext(Dispatchers.IO) { dao.all() }
+            val series = items.filter {
+                it.kind == ContentKind.SERIES.name || it.kind == ContentKind.EPISODE.name
+            }.groupBy { it.seriesId ?: it.title }
+                .map { (key, eps) ->
+                    LibraryItemEntity(
+                        id = "series-$key", title = key,
+                        kind = ContentKind.SERIES.name, uri = eps.first().uri,
+                        category = "${eps.size} épisode(s)",
+                        posterUrl = eps.first().posterUrl, posterPath = null,
+                        durationMs = 0, year = null, synopsis = null,
+                        sourceId = null, seriesId = key,
+                        season = null, episode = null
+                    )
+                }
+            channelAdapter.submit(series)
+            emptyText.visibility = if (series.isEmpty()) View.VISIBLE else View.GONE
+        }
+    }
+
+    private fun showExplorer() {
+        titleView.text = getString(R.string.tab_explorer)
+        list.layoutManager = LinearLayoutManager(this)
+        list.adapter = channelAdapter
+        lifecycleScope.launch {
+            val videos = MediaStoreRepository.scanDeviceVideos(this@ContentListActivity)
+            val buckets = videos.groupBy { it.category ?: "Vidéos" }
+                .map { (bucket, items) ->
+                    LibraryItemEntity(
+                        id = "bucket-$bucket", title = bucket,
+                        kind = "FOLDER", uri = items.first().uri,
+                        category = "${items.size} vidéo(s)",
+                        posterUrl = null, posterPath = null, durationMs = 0,
+                        year = null, synopsis = null, sourceId = null,
+                        seriesId = null, season = null, episode = null
+                    )
+                }
+            val rows = buckets + listOf(
+                LibraryItemEntity(
+                    id = "explorer-lan", title = getString(R.string.lan_browse),
+                    kind = "LAN", uri = "", category = "SMB · FTP · WebDAV · UPnP",
+                    posterUrl = null, posterPath = null, durationMs = 0,
+                    year = null, synopsis = null, sourceId = null,
+                    seriesId = null, season = null, episode = null
+                ),
+                LibraryItemEntity(
+                    id = "explorer-stream", title = getString(R.string.open_stream),
+                    kind = "STREAM", uri = "", category = "",
+                    posterUrl = null, posterPath = null, durationMs = 0,
+                    year = null, synopsis = null, sourceId = null,
+                    seriesId = null, season = null, episode = null
+                )
+            )
+            channelAdapter.submit(rows)
+            emptyText.visibility = if (rows.isEmpty()) View.VISIBLE else View.GONE
+        }
+    }
+
+    private fun openItem(item: LibraryItemEntity) {
+        when (item.id) {
+            "hub-channels" -> {
+                startActivity(Intent(this, ContentListActivity::class.java).apply {
+                    putExtra(EXTRA_KIND, KIND_CHANNELS)
+                })
+                return
+            }
+            "hub-films" -> {
+                startActivity(Intent(this, ContentListActivity::class.java).apply {
+                    putExtra(EXTRA_KIND, KIND_FILMS)
+                })
+                return
+            }
+            "hub-series" -> {
+                startActivity(Intent(this, ContentListActivity::class.java).apply {
+                    putExtra(EXTRA_KIND, KIND_SERIES)
+                })
+                return
+            }
+            "explorer-lan" -> {
+                Toast.makeText(this, R.string.lan_coming, Toast.LENGTH_SHORT).show()
+                return
+            }
+            "explorer-stream" -> {
+                Toast.makeText(this, R.string.open_stream_hint, Toast.LENGTH_SHORT).show()
+                return
+            }
+        }
+        if (item.kind == ContentKind.SERIES.name && item.id.startsWith("series-")) {
+            // Open the episodes of this series.
+            lifecycleScope.launch {
+                val eps = withContext(Dispatchers.IO) { dao.all() }
+                    .filter { it.seriesId == item.seriesId }
+                    .sortedBy { it.episode ?: 0 }
+                if (eps.isNotEmpty()) openItem(eps.first())
+            }
+            return
+        }
+        if (item.uri.isBlank()) return
+        val source = PlaySource(
+            id = item.id, uri = item.uri, title = item.title,
+            isLive = item.kind == ContentKind.CHANNEL.name,
+            seriesId = item.seriesId, season = item.season,
+            episodeIndex = item.episode ?: -1
+        )
+        ZenoPlayerApp.controller.play(source)
+        startActivity(Intent(this, PlayerActivity::class.java).apply {
+            putExtra(PlayerActivity.EXTRA_ITEM_ID, item.id)
+            putExtra(PlayerActivity.EXTRA_TITLE, item.title)
+            putExtra(PlayerActivity.EXTRA_URI, item.uri)
+            putExtra(PlayerActivity.EXTRA_IS_LIVE, source.isLive)
+            putExtra(PlayerActivity.EXTRA_SERIES_ID, item.seriesId ?: "")
+        })
+    }
+}

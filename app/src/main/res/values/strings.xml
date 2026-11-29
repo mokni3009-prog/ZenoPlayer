@@ -1,0 +1,322 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Zeno Player</string>
+
+    <!-- Splash -->
+    <string name="splash_promise_1">Gratuit pour toujours</string>
+    <string name="splash_promise_2">Sans publicité</string>
+    <string name="splash_promise_3">Respect de votre vie privée</string>
+    <string name="splash_promise_sub">Sans compte, sans suivi</string>
+
+    <!-- Tabs -->
+    <string name="tab_library">Vidéothèque</string>
+    <string name="tab_flux">Flux TV</string>
+    <string name="tab_explorer">Explorateur</string>
+    <string name="tab_favorites">Favoris</string>
+
+    <!-- Library -->
+    <string name="search_hint">Rechercher un film, une série…</string>
+    <string name="search_no_result">Aucun résultat pour cette recherche.</string>
+    <string name="resume_title">Reprendre la lecture</string>
+    <string name="continue_tag">CONTINUER</string>
+    <string name="my_library">Ma bibliothèque</string>
+    <string name="chip_all">Tous</string>
+    <string name="chip_films">Films</string>
+    <string name="chip_series">Séries</string>
+    <string name="chip_docs">Documentaires</string>
+    <string name="chip_device">Sur l\'appareil</string>
+    <string name="remaining_min">Restant %1$d min</string>
+    <string name="seen_percent">Vu à %1$d %%</string>
+
+    <!-- Detail sheet -->
+    <string name="watch">Regarder</string>
+    <string name="resume_at">Reprendre à %1$s</string>
+    <string name="from_start">Depuis le début</string>
+    <string name="add_favorite">Ajouter aux favoris</string>
+    <string name="remove_favorite">Retirer des favoris</string>
+    <string name="added_favorites">Ajouté aux favoris</string>
+    <string name="removed_favorites">Retiré des favoris</string>
+    <string name="audio_label">Audio</string>
+    <string name="subtitles_label">Sous-titres</string>
+    <string name="source_label">Source</string>
+    <string name="source_device">Sur l\'appareil</string>
+    <string name="source_network">Flux réseau</string>
+    <string name="engine_advised">Moteur conseillé</string>
+
+    <!-- Flux TV -->
+    <string name="flux_title">Flux TV</string>
+    <string name="flux_subtitle">LIENS &amp; LISTES M3U</string>
+    <string name="open_flux">Ouvrir un flux</string>
+    <string name="open_flux_text">Collez un lien : une vidéo HLS (.m3u8) se lance directement. Une liste mixte (.m3u, lien ou fichier) est triée automatiquement : les chaînes vont dans Chaînes, les films dans Films et les séries dans Séries. Les portails Stalker (adresse MAC) se connectent plus bas.</string>
+    <string name="flux_url_hint">https://…/flux.m3u8</string>
+    <string name="read">Lire</string>
+    <string name="try_hls">Essayer une vidéo .m3u8</string>
+    <string name="try_m3u">Essayer une liste .m3u</string>
+    <string name="import_m3u">Importer un fichier .m3u local</string>
+    <string name="paste_link_first">Collez d\'abord un lien de flux</string>
+    <string name="m3u_sorted">Liste M3U analysée — triée : %1$d chaînes · %2$d films · %3$d séries</string>
+    <string name="m3u_imported">Fichier %1$s importé — trié : %2$d chaînes · %3$d films · %4$d séries</string>
+    <string name="demo_by_source">Démonstrations par source</string>
+    <string name="demo_by_source_text">Trois façons d\'ajouter du contenu — chacune remplit les mêmes écrans Chaînes, Films et Séries.</string>
+    <string name="demo_m3u_title">Liste M3U</string>
+    <string name="demo_m3u_text">Lien ou fichier local, contenu mixte : tri automatique chaînes / films / séries.</string>
+    <string name="load_demo">Charger la démo</string>
+    <string name="demo_hls_title">Lien M3U8 (HLS)</string>
+    <string name="demo_hls_text">Un lien de flux unique : la vidéo se lance directement dans le lecteur.</string>
+    <string name="play_demo">Lire la démo</string>
+    <string name="demo_stalker_title">Portail Stalker (MAC)</string>
+    <string name="demo_stalker_text">Connexion par adresse MAC : le portail envoie ses chaînes, son VOD films et ses séries.</string>
+    <string name="configure">Configurer</string>
+    <string name="hub_title">Contenu de vos listes</string>
+    <string name="hub_note">Source active : %1$s — le contenu est réparti automatiquement entre les trois écrans.</string>
+    <string name="hub_channels">Chaînes</string>
+    <string name="hub_channels_sub">%1$d chaînes en direct · EPG</string>
+    <string name="hub_films">Films</string>
+    <string name="hub_films_sub">%1$d films · VOD des listes</string>
+    <string name="hub_series">Séries</string>
+    <string name="hub_series_sub">%1$d séries · saisons &amp; épisodes</string>
+    <string name="channels_live">Chaînes — TV en direct</string>
+    <string name="channels_meta">%1$s · %2$d chaînes · guide EPG actif</string>
+    <string name="source_updated">Source actualisée — %1$d chaînes, guide EPG à jour</string>
+    <string name="search_channel">Rechercher une chaîne…</string>
+    <string name="cat_all">Toutes</string>
+    <string name="cat_favorites">★ Favorites</string>
+    <string name="no_channel">Aucune chaîne ne correspond.</string>
+    <string name="live_badge">● DIRECT</string>
+    <string name="next_label">Ensuite : %1$s</string>
+    <string name="channel_added_fav">%1$s ajoutée aux chaînes favorites</string>
+    <string name="channel_removed_fav">%1$s retirée des favorites</string>
+
+    <!-- Films / Séries (listes) -->
+    <string name="films_from_list">DEPUIS %1$s</string>
+    <string name="films_note">Uniquement les films détectés dans vos listes M3U et portails — touchez une affiche pour la fiche, puis Regarder.</string>
+    <string name="search_film_list">Rechercher un film de la liste…</string>
+    <string name="no_film">Aucun film ne correspond.</string>
+    <string name="series_note">Uniquement les séries détectées dans vos listes — touchez une série pour voir ses épisodes et lancer la lecture.</string>
+    <string name="episodes_season">ÉPISODES — SAISON %1$d</string>
+    <string name="chained_note">Lecture enchaînée : introduction et générique de fin sautés automatiquement (repères = chapitres de l\'épisode, sinon repères de la source), épisode suivant démarré tout seul. Sans chapitres ni repères, aucun saut d\'introduction / de générique.</string>
+
+    <!-- Stalker -->
+    <string name="stalker_title">Portail Stalker</string>
+    <string name="stalker_text">Entrez l\'adresse du portail et l\'adresse MAC de votre appareil. Le portail envoie ensuite ses chaînes, ses films (VOD) et ses séries — triés dans les mêmes trois écrans.</string>
+    <string name="portal_address">Adresse du portail</string>
+    <string name="mac_address">Adresse MAC</string>
+    <string name="cancel">Annuler</string>
+    <string name="connect_demo">Se connecter (démo)</string>
+    <string name="connect">Se connecter</string>
+    <string name="mac_first">Entrez d\'abord l\'adresse MAC</string>
+    <string name="stalker_connected">Portail Stalker connecté — %1$d chaînes · %2$d films · %3$d séries</string>
+
+    <!-- Player -->
+    <string name="live_badge_player">EN DIRECT</string>
+    <string name="auto_skip_pill">SAUT AUTO · INTRO + FIN</string>
+    <string name="auto_skip_chapters">· CHAPITRES</string>
+    <string name="auto_skip_source">· REPÈRES SOURCE</string>
+    <string name="auto_next_ep">+ ÉP. SUIVANT AUTO</string>
+    <string name="playing_now">Lecture — %1$s</string>
+    <string name="live_no_rewind">Le direct ne se rembobine pas</string>
+    <string name="first_episode">Premier épisode de la série</string>
+    <string name="last_episode">Dernier épisode de la série</string>
+    <string name="channel_outside_source">Chaîne hors de la source active</string>
+    <string name="controls_locked">Commandes verrouillées</string>
+    <string name="controls_unlocked">Commandes déverrouillées</string>
+    <string name="pip_on">Image dans l\'image activée</string>
+    <string name="engine_switched">Moteur basculé : %1$s — reprise instantanée</string>
+    <string name="speed_set">Vitesse : %1$s</string>
+    <string name="audio_set">Audio : %1$s</string>
+    <string name="subs_set">Sous-titres : %1$s</string>
+    <string name="subs_off">Désactivés</string>
+    <string name="speed_title">Vitesse de lecture</string>
+    <string name="audio_subs_title">Audio &amp; sous-titres</string>
+    <string name="track_audio">PISTE AUDIO</string>
+    <string name="track_subs">SOUS-TITRES</string>
+    <string name="back_btn">RETOUR</string>
+    <string name="lock_btn">Verrouiller</string>
+    <string name="audio_btn">AUDIO</string>
+    <string name="playback_finished">Lecture terminée</string>
+    <string name="up_next">À suivre : %1$s</string>
+    <string name="all_watched">Vous avez tout regardé.</string>
+    <string name="rewatch">Revoir</string>
+    <string name="next_btn">Suivant</string>
+    <string name="intro_skipped">Introduction ignorée automatiquement — repère : chapitres du fichier</string>
+    <string name="intro_skipped_source">Introduction ignorée automatiquement — repère : source</string>
+    <string name="outro_skipped">Générique de fin ignoré automatiquement — repère : chapitres du fichier</string>
+    <string name="outro_skipped_source">Générique de fin ignoré automatiquement — repère : source</string>
+    <string name="outro_next_auto">Générique de fin ignoré — épisode suivant automatique (chapitres)</string>
+    <string name="next_episode_auto">Épisode suivant — lecture automatique</string>
+    <string name="episode_done_next">Épisode terminé — épisode suivant automatique</string>
+    <string name="chapters_legend">Chapitres détectés (%1$d) — repères du saut automatique : ■ 1er chapitre = introduction (jusqu\'à %2$s) ■ dernier chapitre = générique de fin (dès %3$s). Les traits blancs sur la barre sont les débuts de chapitres ; les zones dorée et cyan sont sautées automatiquement.</string>
+    <string name="chapters_legend_source">Aucun chapitre dans ce fichier — le saut automatique utilise les repères intro / générique fournis par la source.</string>
+    <string name="chapters_legend_none">Aucun chapitre détecté et aucun repère de la source — saut automatique inactif pour ce fichier, la lecture se déroule normalement.</string>
+    <string name="battery_label">Batterie %1$d %%</string>
+
+    <!-- Explorer -->
+    <string name="explorer_title">Explorateur</string>
+    <string name="explorer_subtitle">FICHIERS DE L\'APPAREIL</string>
+    <string name="videos_count">%1$d vidéos · %2$s</string>
+
+    <!-- Favorites -->
+    <string name="favorites_title">Favoris</string>
+    <string name="favorites_subtitle">VOS VIDÉOS PRÉFÉRÉES</string>
+    <string name="no_fav_title">Aucun favori pour le moment</string>
+    <string name="no_fav_text">Touchez le cœur sur une affiche pour la retrouver ici.</string>
+
+    <!-- Settings -->
+    <string name="settings_title">Paramètres</string>
+    <string name="group_playback">LECTURE</string>
+    <string name="group_help">ASSISTANCE</string>
+    <string name="group_about">À PROPOS</string>
+    <string name="default_engine">Moteur par défaut</string>
+    <string name="default_engine_sub">ExoPlayer pour la stabilité, VLC pour les formats rares. Bascule automatique si un format n\'est pas lu.</string>
+    <string name="default_engine_set">Moteur par défaut : %1$s</string>
+    <string name="aura">Aura Dynamique</string>
+    <string name="aura_sub">Un halo aux couleurs de la vidéo derrière les commandes du lecteur.</string>
+    <string name="gestures">Gestes tactiles</string>
+    <string name="gestures_sub">Double toucher ±10 s, glisser vertical : volume et luminosité.</string>
+    <string name="auto_resume">Reprise automatique</string>
+    <string name="auto_resume_sub">Reprendre chaque vidéo là où vous l\'avez laissée.</string>
+    <string name="skip_intro">Sauter l\'introduction automatiquement</string>
+    <string name="skip_intro_sub">Films et séries : le lecteur avance tout seul jusqu\'à la fin de l\'introduction — sans toucher l\'écran. Le repère vient des chapitres du fichier (le 1er chapitre = l\'introduction) ou, à défaut, des repères fournis par la source. Sans chapitres ni repères : aucun saut.</string>
+    <string name="skip_intro_on">Saut automatique de l\'introduction activé</string>
+    <string name="skip_intro_off">Saut automatique de l\'introduction désactivé</string>
+    <string name="skip_outro">Sauter le générique de fin automatiquement</string>
+    <string name="skip_outro_sub">Films et séries : le générique de fin est sauté tout seul — repère : dernier chapitre du fichier, ou repères de la source. Sans chapitres ni repères : aucun saut.</string>
+    <string name="skip_outro_on">Saut automatique du générique de fin activé</string>
+    <string name="skip_outro_off">Saut automatique du générique de fin désactivé</string>
+    <string name="auto_next">Épisode suivant automatique</string>
+    <string name="auto_next_sub">Séries uniquement : à la fin d\'un épisode, l\'épisode suivant démarre tout seul — sans toucher l\'écran. Si l\'épisode a des chapitres, le générique de fin (dernier chapitre) est sauté avant l\'enchaînement ; sans chapitres, l\'enchaînement se fait à la fin réelle de l\'épisode.</string>
+    <string name="auto_next_on">Épisode suivant automatique activé (séries)</string>
+    <string name="auto_next_off">Épisode suivant automatique désactivé</string>
+    <string name="self_test">Test automatique</string>
+    <string name="self_test_sub">Vérifie les moteurs, les formats, le réseau et le stockage, puis affiche un rapport complet.</string>
+    <string name="self_test_done">Test terminé : %1$d/%2$d vérifications réussies. %3$s</string>
+    <string name="self_test_ok">Aucun problème détecté — les deux moteurs sont prêts, le saut automatique intro / générique et l\'épisode suivant automatique sont actifs.</string>
+    <string name="self_test_toast">Test automatique terminé : tout fonctionne</string>
+    <string name="report_problem">Signaler un problème</string>
+    <string name="report_problem_sub">Envoie un rapport d\'erreur avec les journaux techniques de l\'application.</string>
+    <string name="report_title">Signaler un problème</string>
+    <string name="report_text">Décrivez le souci rencontré. Le rapport joint automatiquement les journaux techniques de l\'application — aucune donnée personnelle.</string>
+    <string name="report_hint">Ex. : la vidéo se fige après 10 minutes sur…</string>
+    <string name="send_report">Envoyer le rapport</string>
+    <string name="report_sent">Rapport envoyé — merci !</string>
+    <string name="about_line">Version %1$s · Gratuit pour toujours · Sans publicité · Aucun compte, aucun suivi.</string>
+
+    <!-- Errors -->
+    <string name="error_play">Impossible de lire cette vidéo.</string>
+    <string name="error_network">Problème de réseau — nouvelle tentative…</string>
+
+    <!-- Splash promises -->
+    <string name="promise_free">Gratuit pour toujours</string>
+    <string name="promise_no_ads">Sans publicité</string>
+    <string name="promise_privacy">Respect de votre vie privée</string>
+
+    <!-- Library -->
+    <string name="add_list">Ajouter une liste</string>
+    <string name="search_hint">Rechercher…</string>
+    <string name="resume">Reprendre</string>
+    <string name="library_empty">Aucune vidéo pour le moment.\nAjoutez une liste ou ouvrez un fichier.</string>
+    <string name="tab_library">Vidéothèque</string>
+    <string name="tab_tv">Flux TV</string>
+    <string name="tab_explorer">Explorateur</string>
+    <string name="tab_favorites">Favoris</string>
+
+    <!-- Player -->
+    <string name="back">Retour</string>
+    <string name="cast">Caster</string>
+    <string name="lock">Verrouiller</string>
+    <string name="locked">Écran verrouillé — touchez le cadenas pour déverrouiller</string>
+    <string name="prev">Précédent</string>
+    <string name="next">Suivant</string>
+    <string name="play_pause">Lecture / Pause</string>
+    <string name="speed">Vitesse</string>
+    <string name="subtitles">Sous-titres</string>
+    <string name="audio">Audio</string>
+    <string name="more">Plus</string>
+    <string name="seek_back">−10 s</string>
+    <string name="seek_forward">+10 s</string>
+    <string name="live_badge">EN DIRECT</string>
+    <string name="play">Lecture</string>
+    <string name="pause">Pause</string>
+    <string name="close">Fermer</string>
+    <string name="notif_channel">Lecture en cours</string>
+    <string name="notif_channel_desc">Contrôles de lecture de Zeno Player</string>
+    <string name="poster">Affiche</string>
+    <string name="channel">Chaîne</string>
+    <string name="empty_list">Liste vide</string>
+
+    <!-- Settings -->
+    <string name="settings_playback">Lecture</string>
+    <string name="settings_network">Réseau</string>
+    <string name="settings_about">À propos</string>
+    <string name="default_engine">Moteur par défaut</string>
+    <string name="auto_resume">Reprendre automatiquement</string>
+    <string name="skip_intro">Sauter l\'introduction</string>
+    <string name="skip_outro">Sauter le générique</string>
+    <string name="auto_next_episode">Épisode suivant automatique</string>
+    <string name="equalizer">Égaliseur</string>
+    <string name="night_mode">Mode nuit</string>
+    <string name="subtitles_download">Téléchargement des sous-titres</string>
+    <string name="cast_enabled">Chromecast</string>
+    <string name="opensubtitles_key_hint">Clé API OpenSubtitles (optionnel)</string>
+    <string name="tmdb_key_hint">Clé API TMDb (optionnel)</string>
+    <string name="check_update">Vérifier les mises à jour</string>
+    <string name="self_test">Autotest</string>
+    <string name="error_reporting">Envoyer les rapports d\'erreurs</string>
+
+    <!-- Self-test -->
+    <string name="self_test_desc">Vérifie tous les éléments de l\'application : moteurs, base de données, réseau, autorisations et services.</string>
+    <string name="run_self_test">Lancer l\'autotest</string>
+    <string name="send_report">Envoyer le rapport</string>
+    <string name="self_test_running">Test en cours…</string>
+    <string name="self_test_done">%1$d réussi(s) · %2$d échoué(s) · %3$d ignoré(s)</string>
+
+    <!-- Lists -->
+    <string name="add_list_title">Ajouter une liste</string>
+    <string name="add_list_url_hint">URL de la liste (m3u / m3u8)</string>
+    <string name="add_list_name_hint">Nom de la liste</string>
+    <string name="add_list_mac_hint">Adresse MAC (Stalker)</string>
+    <string name="add_list_portal_hint">URL du portail (Stalker)</string>
+    <string name="add_list_type">Type de liste</string>
+    <string name="list_added">Liste ajoutée : %1$d chaîne(s), %2$d film(s), %3$d série(s)</string>
+    <string name="list_add_failed">Impossible d\'ajouter cette liste</string>
+    <string name="cancel">Annuler</string>
+    <string name="add">Ajouter</string>
+    <string name="open_stream">Ouvrir un flux</string>
+    <string name="open_stream_hint">URL du flux (m3u8, mp4, RTSP…)</string>
+    <string name="open">Ouvrir</string>
+    <string name="update_available">Mise à jour disponible : %1$s</string>
+    <string name="update_none">Vous avez la dernière version</string>
+    <string name="update_check_failed">Vérification impossible</string>
+    <string name="update_downloading">Téléchargement… %1$d%%</string>
+    <string name="update_download_failed">Téléchargement échoué</string>
+    <string name="report_sent">Rapport envoyé, merci !</string>
+    <string name="version_format">Version %1$s</string>
+    <string name="speed_format">Vitesse : %1$s×</string>
+    <string name="engine_switched">Moteur : %1$s</string>
+    <string name="engine_exo">Moteur ExoPlayer</string>
+    <string name="engine_vlc">Moteur VLC</string>
+    <string name="sleep_timer">Minuteur d\'arrêt</string>
+    <string name="sleep_timer_set">Arrêt dans %1$s minutes</string>
+    <string name="series_done">Série terminée</string>
+    <string name="zoom">Zoom</string>
+    <string name="channels">Chaînes</string>
+    <string name="films">Films</string>
+    <string name="series">Séries</string>
+    <string name="lan_browse">Réseau local (LAN)</string>
+    <string name="lan_coming">Parcours LAN : ajoutez un partage SMB/FTP dans les paramètres réseau</string>
+    <string name="intro_skipped">Introduction sautée (chapitres)</string>
+    <string name="intro_skipped_source">Introduction sautée (marqueurs de la source)</string>
+    <string name="outro_skipped">Générique sauté (chapitres)</string>
+    <string name="outro_skipped_source">Générique sauté (marqueurs de la source)</string>
+    <string name="outro_next_auto">Générique détecté — épisode suivant…</string>
+    <string name="episode_done_next">Épisode terminé — passage au suivant…</string>
+    <string name="no_subtitles">Aucun sous-titre disponible</string>
+    <string name="no_audio_tracks">Aucune piste audio</string>
+</resources>
+    <string name="error_no_permission">Autorisez l\'accès aux vidéos pour afficher votre bibliothèque.</string>
+
+    <!-- Update -->
+    <string name="update_available">Nouvelle version disponible</string>
+    <string name="update_download">Télécharger</string>
+    <string name="update_later">Plus tard</string>
+</resources>
