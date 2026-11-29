@@ -410,7 +410,7 @@ class PlayerController(private val context: Context) {
         engine?.setVolume(f)
         val max = audioManager.getStreamMaxVolume(AudioManager.STREAM_MUSIC)
         audioManager.setStreamVolume(
-            AudioManager.STREAM_MUSIC, (minOf(f, 1f) * max).toInt(), 0
+            AudioManager.STREAM_MUSIC, (minOf(f, 1f) * max.toFloat()).toInt(), 0
         )
         _uiState.value = _uiState.value.copy(volume = f)
     }
@@ -418,7 +418,7 @@ class PlayerController(private val context: Context) {
     fun currentVolumeFraction(): Float {
         val max = audioManager.getStreamMaxVolume(AudioManager.STREAM_MUSIC)
         if (max <= 0) return 1f
-        return audioManager.getStreamVolume(AudioManager.STREAM_MUSIC).toFloat() / max
+        return audioManager.getStreamVolume(AudioManager.STREAM_MUSIC).toFloat() / max.toFloat()
     }
 
     fun selectAudioTrack(id: String?) {

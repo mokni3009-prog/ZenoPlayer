@@ -87,17 +87,17 @@ class GestureHandler(
                     }
                     when (dragMode) {
                         1 -> {
-                            callbacks.onBrightnessChange(-dy / view.height)
+                            callbacks.onBrightnessChange(-dy / view.height.toFloat())
                             lastY = event.y
                         }
                         2 -> {
-                            callbacks.onVolumeChange(-dy / view.height)
+                            callbacks.onVolumeChange(-dy / view.height.toFloat())
                             lastY = event.y
                         }
                         3 -> {
                             val duration = callbacks.durationMs()
                             if (duration > 0) {
-                                val delta = (dx / view.width * duration * 0.5).toLong()
+                                val delta = (dx / view.width.toFloat() * duration.toFloat() * 0.5).toLong()
                                 seekPreview = (seekStart + delta).coerceIn(0, duration)
                                 callbacks.onSeekPreview(seekPreview)
                                 lastX = event.x

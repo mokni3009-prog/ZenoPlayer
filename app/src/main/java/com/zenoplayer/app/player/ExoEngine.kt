@@ -301,7 +301,7 @@ class ExoEngine(private val context: Context) : IPlayerEngine {
     }
 
     private fun applyQualityPolicy() {
-        val maxBr = if (policy.maxBitrate >= Int.MAX_VALUE) Int.MAX_VALUE
+        val maxBr = if (policy.maxBitrate >= Int.MAX_VALUE.toLong()) Int.MAX_VALUE
             else policy.maxBitrate.toInt()
         val params = trackSelector.buildUponParameters()
             .setMaxVideoSize(policy.maxWidth, policy.maxHeight)

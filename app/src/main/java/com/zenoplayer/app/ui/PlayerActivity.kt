@@ -154,7 +154,7 @@ class PlayerActivity : FullScreenActivity() {
                 if (fromUser) {
                     val duration = controller.uiState.value.durationMs
                     if (duration > 0) {
-                        timeCurrent.text = formatTime((p / 1000f * duration).toLong())
+                        timeCurrent.text = formatTime(p.toLong() * duration / 1000)
                     }
                 }
             }
@@ -164,7 +164,7 @@ class PlayerActivity : FullScreenActivity() {
                 seeking = false
                 val duration = controller.uiState.value.durationMs
                 if (duration > 0) {
-                    controller.seekTo((sb?.progress ?: 0) / 1000f * duration)
+                    controller.seekTo((sb?.progress ?: 0).toLong() * duration / 1000)
                 }
             }
         })

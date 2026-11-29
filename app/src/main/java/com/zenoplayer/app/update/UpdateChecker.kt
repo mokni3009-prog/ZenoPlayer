@@ -80,7 +80,7 @@ object UpdateChecker {
                             var done = 0L
                             while (input.read(buffer).also { read = it } != -1) {
                                 output.write(buffer, 0, read)
-                                done += read
+                                done += read.toLong()
                                 if (total > 0) onProgress(((done * 100) / total).toInt())
                             }
                         }
