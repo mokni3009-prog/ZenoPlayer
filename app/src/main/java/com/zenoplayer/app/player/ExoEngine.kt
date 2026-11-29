@@ -112,7 +112,7 @@ class ExoEngine(private val context: Context) : IPlayerEngine {
         // approach as Zeno Play v1.0.14. The factory is built by ONE
         // shared helper so every rebuild path keeps the gain stage.
         val renderersFactory = DefaultRenderersFactory(context).apply {
-            setAudioProcessors(arrayOf(gainProcessor))
+            setAudioProcessors(gainProcessor)
         }
         return ExoPlayer.Builder(context, renderersFactory)
             .setTrackSelector(trackSelector)
