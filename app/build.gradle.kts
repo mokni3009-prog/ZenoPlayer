@@ -113,9 +113,9 @@ dependencies {
 
     // Room — the single local database: resume positions, favorites,
     // watch history, ratings, playlists, sources, EPG cache.
-    implementation("androidx.room:room-runtime:2.6.1")
-    implementation("androidx.room:room-ktx:2.6.1")
-    ksp("androidx.room:room-compiler:2.6.1")
+    implementation("androidx.room:room-runtime:2.8.4")
+    implementation("androidx.room:room-ktx:2.8.4")
+    ksp("androidx.room:room-compiler:2.8.4")
 
     // OkHttp — M3U/EPG/subtitle downloads, in-app updater, error reports.
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
