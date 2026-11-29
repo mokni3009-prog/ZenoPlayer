@@ -251,6 +251,18 @@
     <string name="cast_enabled">Chromecast</string>
     <string name="dns">DNS</string>
     <string name="dns_note">Le moteur VLC utilise le DNS du système (aucun réglage possible).</string>
+    <string name="storage_title">Accès à vos fichiers</string>
+    <string name="storage_explain">Zeno Player a besoin d\'accéder aux fichiers de cet appareil pour deux raisons : trouver vos vidéos, et enregistrer ses données (listes, affiches, guide TV et sauvegardes) dans un dossier « Zeno Player ». Vos données restent sur cet appareil — rien n\'est envoyé dans le cloud.</string>
+    <string name="storage_allow">Autoriser</string>
+    <string name="storage_later">Plus tard</string>
+    <string name="storage_section">Stockage</string>
+    <string name="storage_folder">Dossier des données : %1$s</string>
+    <string name="storage_backup_now">Sauvegarder la base maintenant</string>
+    <string name="storage_backup_done">Base sauvegardée : %1$s</string>
+    <string name="storage_backup_failed">Échec de la sauvegarde.</string>
+    <string name="storage_all_files">Autoriser l\'accès à tous les fichiers</string>
+    <string name="storage_local_only">Toutes les données restent sur cet appareil — rien n\'est envoyé dans le cloud.</string>
+    <string name="storage_all_files_granted">Accès à tous les fichiers accordé.</string>
     <string name="opensubtitles_key_hint">Clé API OpenSubtitles (optionnel)</string>
     <string name="tmdb_key_hint">Clé API TMDb (optionnel)</string>
     <string name="check_update">Vérifier les mises à jour</string>
@@ -309,7 +321,6 @@
     <string name="lan_coming">Parcours LAN : ajoutez un partage SMB/FTP dans les paramètres réseau</string>
     <string name="no_subtitles">Aucun sous-titre disponible</string>
     <string name="no_audio_tracks">Aucune piste audio</string>
-</resources>
     <string name="error_no_permission">Autorisez l\'accès aux vidéos pour afficher votre bibliothèque.</string>
 
     <!-- Update -->

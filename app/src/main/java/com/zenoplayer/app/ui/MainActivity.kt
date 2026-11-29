@@ -6,6 +6,8 @@ import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.Environment
+import android.provider.Settings
 import android.text.Editable
 import android.text.TextWatcher
 import android.view.LayoutInflater
@@ -32,6 +34,7 @@ import com.zenoplayer.app.R
 import com.zenoplayer.app.ZenoPlayerApp
 import com.zenoplayer.app.data.AppDatabase
 import com.zenoplayer.app.data.ContentKind
+import com.zenoplayer.app.data.DeviceStorage
 import com.zenoplayer.app.data.LibraryItemEntity
 import com.zenoplayer.app.data.MediaStoreRepository
 import com.zenoplayer.app.data.SourceImporter
@@ -76,6 +79,15 @@ class MainActivity : FullScreenActivity() {
     private val permissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions()
     ) { loadLibrary() }
+
+    /** Back from the system All-files-access page: apply whatever
+     *  was granted (shared folder, or the app-specific fallback). */
+    private val allFilesLauncher = registerForActivityResult(
+        ActivityResultContracts.StartActivityForResult()
+    ) {
+        ensureStorageReady()
+        loadLibrary()
+    }
 
     private val pickM3uLauncher = registerForActivityResult(
         ActivityResultContracts.GetContent()
@@ -166,17 +178,85 @@ class MainActivity : FullScreenActivity() {
         loadLibrary()
     }
 
+    /**
+     * First-launch storage onboarding (rule 12-د): explain in plain
+     * words WHY the app needs file access BEFORE asking — to scan
+     * the device's videos and to save the app's data in the
+     * "Zeno Player" folder. "Plus tard" never blocks the app: the
+     * library still loads and the app-specific folder is used.
+     */
     private fun requestPermissionsIfNeeded() {
-        val perms = if (Build.VERSION.SDK_INT >= 33) {
-            arrayOf(Manifest.permission.READ_MEDIA_VIDEO)
-        } else {
-            arrayOf(Manifest.permission.READ_EXTERNAL_STORAGE)
+        if (!Prefs.storageOnboardingDone) {
+            AlertDialog.Builder(this)
+                .setTitle(R.string.storage_title)
+                .setMessage(R.string.storage_explain)
+                .setPositiveButton(R.string.storage_allow) { _, _ ->
+                    Prefs.storageOnboardingDone = true
+                    requestMediaPermission()
+                    requestAllFilesAccess()
+                }
+                .setNegativeButton(R.string.storage_later) { _, _ ->
+                    Prefs.storageOnboardingDone = true
+                    ensureStorageReady()
+                    loadLibrary()
+                }
+                .setCancelable(false)
+                .show()
+            return
+        }
+        requestMediaPermission()
+        ensureStorageReady()
+    }
+
+    /** READ_MEDIA_VIDEO (13+) / READ_EXTERNAL_STORAGE (older) for
+     *  scanning videos — plus WRITE on Android 8 and older, where it
+     *  is still needed to create the shared folder. */
+    private fun requestMediaPermission() {
+        val perms = when {
+            Build.VERSION.SDK_INT >= 33 ->
+                arrayOf(Manifest.permission.READ_MEDIA_VIDEO)
+            Build.VERSION.SDK_INT <= 28 ->
+                arrayOf(
+                    Manifest.permission.READ_EXTERNAL_STORAGE,
+                    Manifest.permission.WRITE_EXTERNAL_STORAGE
+                )
+            else -> arrayOf(Manifest.permission.READ_EXTERNAL_STORAGE)
         }
         val missing = perms.filter {
             ContextCompat.checkSelfPermission(this, it) !=
                 PackageManager.PERMISSION_GRANTED
         }
         if (missing.isNotEmpty()) permissionLauncher.launch(missing.toTypedArray())
+    }
+
+    /**
+     * All-files access (Android 11+): opens the system Settings page
+     * where the user grants it. If the device has no such page, or
+     * the user denies it, the app-specific folder is used instead —
+     * the app keeps working either way.
+     */
+    private fun requestAllFilesAccess() {
+        if (Build.VERSION.SDK_INT >= 30 && !Environment.isExternalStorageManager()) {
+            try {
+                val intent = Intent(
+                    Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION
+                ).apply { data = Uri.parse("package:$packageName") }
+                allFilesLauncher.launch(intent)
+                return
+            } catch (_: Exception) {
+                // No such settings page on this device — fall through.
+            }
+        }
+        ensureStorageReady()
+    }
+
+    /** Create the "Zeno Player" folders + the daily database backup
+     *  (IO thread — the backup copies the database file). */
+    private fun ensureStorageReady() {
+        lifecycleScope.launch(Dispatchers.IO) {
+            DeviceStorage.ensureFolders(this@MainActivity)
+            DeviceStorage.backupIfDue(this@MainActivity)
+        }
     }
 
     private fun buildChips() {

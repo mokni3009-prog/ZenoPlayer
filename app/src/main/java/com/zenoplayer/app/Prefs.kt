@@ -59,6 +59,16 @@ object Prefs {
         get() = str("dns_provider", "cloudflare")
         set(v) = setStr("dns_provider", v)
 
+    /** First-launch storage onboarding shown (rule 12-د). */
+    var storageOnboardingDone: Boolean
+        get() = bool("storage_onboarding_done", false)
+        set(v) = setBool("storage_onboarding_done", v)
+
+    /** Last database backup time (ms since epoch). */
+    var lastDbBackupMs: Long
+        get() = prefs.getLong("last_db_backup_ms", 0L)
+        set(v) = prefs.edit().putLong("last_db_backup_ms", v).apply()
+
     // --- Competitive features (P0/P1, all OFF by default where they
     //     touch the network; ON where they are purely local) ---
     var volumeBoost: Boolean

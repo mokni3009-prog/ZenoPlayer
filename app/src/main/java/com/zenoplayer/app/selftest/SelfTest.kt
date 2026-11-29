@@ -10,6 +10,7 @@ import android.net.ConnectivityManager
 import android.os.Build
 import androidx.core.content.ContextCompat
 import com.zenoplayer.app.data.AppDatabase
+import com.zenoplayer.app.data.DeviceStorage
 import com.zenoplayer.app.data.M3uParser
 import com.zenoplayer.app.data.MediaStoreRepository
 import com.zenoplayer.app.player.EngineId
@@ -22,6 +23,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import java.io.File
 import java.util.concurrent.TimeUnit
 
 /**
@@ -407,6 +409,29 @@ object SelfTest {
             }
         } catch (e: Exception) {
             Check("coexist", "Stabilité combinée", Status.FAIL, e.message ?: "Erreur")
+        }
+
+        // 15 — On-device storage (rule 12-د): the "Zeno Player"
+        // folders exist and a database backup can be written into
+        // Backups/. Everything stays on the device.
+        checks += try {
+            val root = DeviceStorage.ensureFolders(context)
+            val backup = DeviceStorage.backupDatabase(context)
+            val where = if (DeviceStorage.hasAllFilesAccess(context)) {
+                "dossier partagé"
+            } else {
+                "dossier de l'application"
+            }
+            val ok = root.exists() && root.isDirectory &&
+                File(root, "Backups").exists() &&
+                backup != null && backup.exists()
+            Check(
+                "storage", "Stockage local",
+                if (ok) Status.PASS else Status.FAIL,
+                "${root.absolutePath} ($where)"
+            )
+        } catch (e: Exception) {
+            Check("storage", "Stockage local", Status.FAIL, e.message ?: "Erreur")
         }
 
         Result(checks)

@@ -1,7 +1,9 @@
 package com.zenoplayer.app.ui
 
 import android.content.Intent
+import android.net.Uri
 import android.os.Bundle
+import android.provider.Settings
 import android.view.View
 import android.widget.ArrayAdapter
 import android.widget.Button
@@ -10,12 +12,16 @@ import android.widget.Spinner
 import android.widget.Switch
 import android.widget.TextView
 import android.widget.Toast
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.lifecycle.lifecycleScope
 import com.zenoplayer.app.ui.FullScreenActivity
 import com.zenoplayer.app.Prefs
 import com.zenoplayer.app.R
+import com.zenoplayer.app.data.DeviceStorage
 import com.zenoplayer.app.update.UpdateChecker
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 /**
  * Settings (prototype §6): playback engine, auto-resume, auto-skip,
@@ -23,6 +29,14 @@ import kotlinx.coroutines.launch
  * self-test, error reporting.
  */
 class SettingsActivity : FullScreenActivity() {
+
+    /** Back from the system All-files-access page: refresh the
+     *  storage section (folder path + button visibility). */
+    private val allFilesSettingsLauncher = registerForActivityResult(
+        ActivityResultContracts.StartActivityForResult()
+    ) {
+        refreshStorageSection()
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -122,6 +136,50 @@ class SettingsActivity : FullScreenActivity() {
         findViewById<Button>(R.id.btnSelfTest).setOnClickListener {
             startActivity(Intent(this, SelfTestActivity::class.java))
         }
+
+        refreshStorageSection()
+
+        findViewById<Button>(R.id.btnBackupNow).setOnClickListener {
+            lifecycleScope.launch(Dispatchers.IO) {
+                val file = DeviceStorage.backupDatabase(this@SettingsActivity)
+                withContext(Dispatchers.Main) {
+                    Toast.makeText(
+                        this@SettingsActivity,
+                        if (file != null) {
+                            getString(R.string.storage_backup_done, file.name)
+                        } else {
+                            getString(R.string.storage_backup_failed)
+                        },
+                        Toast.LENGTH_LONG
+                    ).show()
+                }
+            }
+        }
+
+        findViewById<Button>(R.id.btnAllFilesAccess).setOnClickListener {
+            try {
+                val intent = Intent(
+                    Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION
+                ).apply { data = Uri.parse("package:$packageName") }
+                allFilesSettingsLauncher.launch(intent)
+            } catch (_: Exception) {
+                Toast.makeText(
+                    this, R.string.storage_all_files_granted, Toast.LENGTH_SHORT
+                ).show()
+            }
+        }
+    }
+
+    /**
+     * Storage section (rule 12-د): shows the active data folder and
+     * lets the user grant all-files access later, politely, from
+     * Settings — the button hides itself once access is granted.
+     */
+    private fun refreshStorageSection() {
+        findViewById<TextView>(R.id.storagePathText).text =
+            getString(R.string.storage_folder, DeviceStorage.root(this).absolutePath)
+        findViewById<Button>(R.id.btnAllFilesAccess).visibility =
+            if (DeviceStorage.hasAllFilesAccess(this)) View.GONE else View.VISIBLE
     }
 
     private fun bindSwitch(id: Int, initial: Boolean, onChange: (Boolean) -> Unit) {
