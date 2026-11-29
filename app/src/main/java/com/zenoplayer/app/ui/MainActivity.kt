@@ -47,8 +47,8 @@ import java.util.concurrent.TimeUnit
 
 /**
  * Library (prototype §1): hero Reprendre, 2:3 poster grid, search,
- * chips, 4 tabs (Vidéothèque / Flux TV / Explorateur / Favoris).
- * The Flux TV tab is the hub: Chaînes / Films / Séries (three
+ * chips, 4 tabs (Vidéothèque / Zeno TV / Explorateur / Favoris).
+ * The Zeno TV tab is the hub: Chaînes / Films / Séries (three
  * separate interfaces) + the user's lists. The + button opens
  * « Ajouter une liste » (m3u URL / local m3u file / m3u8 link /
  * Stalker MAC) or « Ouvrir un flux ».
@@ -70,6 +70,11 @@ class MainActivity : FullScreenActivity() {
     private var query = ""
     private var allItems: List<LibraryItemEntity> = emptyList()
     private var resumeItem: LibraryItemEntity? = null
+
+    /** Double-Back exit (root screen only): first Back shows a toast
+     *  within a 2-second window; the second Back opens the exit
+     *  confirmation. Back inside the app navigates normally. */
+    private var lastBackPress = 0L
 
     private val posterAdapter = LibraryAdapter { item -> openItem(item) }
 
@@ -118,8 +123,47 @@ class MainActivity : FullScreenActivity() {
         })
 
         buildChips()
+        setupDoubleBackExit()
         requestPermissionsIfNeeded()
         loadLibrary()
+    }
+
+    /**
+     * Final exit rule (root screen only — Vidéothèque):
+     *  1st Back -> toast "Appuyez à nouveau pour quitter" (2 s window);
+     *  2nd Back inside the window -> confirmation popup
+     *  "Quitter Zeno Player ?" with Quitter / Annuler.
+     *  First focus in the popup is "Annuler" (safe default).
+     *  Back anywhere else in the app navigates back normally.
+     */
+    private fun setupDoubleBackExit() {
+        onBackPressedDispatcher.addCallback(this) {
+            val now = System.currentTimeMillis()
+            if (now - lastBackPress <= 2000) {
+                lastBackPress = 0L
+                showExitDialog()
+            } else {
+                lastBackPress = now
+                Toast.makeText(
+                    this@MainActivity,
+                    R.string.press_again_to_quit,
+                    Toast.LENGTH_SHORT
+                ).show()
+            }
+        }
+    }
+
+    private fun showExitDialog() {
+        val dialog = AlertDialog.Builder(this)
+            .setTitle(R.string.quit_app_title)
+            .setPositiveButton(R.string.quit) { _, _ -> finishAffinity() }
+            .setNegativeButton(R.string.cancel, null)
+            .create()
+        dialog.setOnShowListener {
+            // Safe default: first focus is "Annuler".
+            dialog.getButton(AlertDialog.BUTTON_NEGATIVE)?.requestFocus()
+        }
+        dialog.show()
     }
 
     override fun onResume() {

@@ -10,7 +10,7 @@
 
     <!-- Tabs -->
     <string name="tab_library">Vidéothèque</string>
-    <string name="tab_flux">Flux TV</string>
+    <string name="tab_flux">Zeno TV</string>
     <string name="tab_explorer">Explorateur</string>
     <string name="tab_favorites">Favoris</string>
 
@@ -43,8 +43,8 @@
     <string name="source_network">Flux réseau</string>
     <string name="engine_advised">Moteur conseillé</string>
 
-    <!-- Flux TV -->
-    <string name="flux_title">Flux TV</string>
+    <!-- Zeno TV -->
+    <string name="flux_title">Zeno TV</string>
     <string name="flux_subtitle">LIENS &amp; LISTES M3U</string>
     <string name="open_flux">Ouvrir un flux</string>
     <string name="open_flux_text">Collez un lien : une vidéo HLS (.m3u8) se lance directement. Une liste mixte (.m3u, lien ou fichier) est triée automatiquement : les chaînes vont dans Chaînes, les films dans Films et les séries dans Séries. Les portails Stalker (adresse MAC) se connectent plus bas.</string>
@@ -216,7 +216,7 @@
     <string name="resume">Reprendre</string>
     <string name="library_empty">Aucune vidéo pour le moment.\nAjoutez une liste ou ouvrez un fichier.</string>
     <string name="tab_library">Vidéothèque</string>
-    <string name="tab_tv">Flux TV</string>
+    <string name="tab_tv">Zeno TV</string>
     <string name="tab_explorer">Explorateur</string>
     <string name="tab_favorites">Favoris</string>
 
@@ -299,6 +299,10 @@
     <string name="sleep_timer">Minuteur d\'arrêt</string>
     <string name="sleep_timer_set">Arrêt dans %1$s minutes</string>
     <string name="series_done">Série terminée</string>
+    <!-- Exit -->
+    <string name="press_again_to_quit">Appuyez à nouveau pour quitter</string>
+    <string name="quit_app_title">Quitter Zeno Player ?</string>
+    <string name="quit">Quitter</string>
     <string name="zoom">Zoom</string>
     <string name="channels">Chaînes</string>
     <string name="films">Films</string>

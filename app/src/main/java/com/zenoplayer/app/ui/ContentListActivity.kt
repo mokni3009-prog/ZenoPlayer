@@ -22,7 +22,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 /**
- * Content lists (prototype §3 + decision 12:38): the Flux TV hub
+ * Content lists (prototype §3 + decision 12:38): the Zeno TV hub
  * splits list content into THREE separate interfaces — Chaînes,
  * Films, Séries — plus the Explorer (device folders + LAN + open
  * stream). No demo content: the real app only shows the user's own
