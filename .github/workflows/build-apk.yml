@@ -87,28 +87,29 @@ jobs:
           path: app/build/outputs/apk/release/*.apk
 
       - name: Publish release
-        # v1.0.0: publish ONLY the universal APK (arm64-v8a + armeabi-v7a
+        # v1.0.1: publish ONLY the universal APK (arm64-v8a + armeabi-v7a
         # in one file) so the same download works on every phone, tablet
         # and TV box. The per-ABI splits stay as CI artifacts.
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v1.0.0
-          name: Zeno Player v1.0.0
+          tag_name: v1.0.1
+          name: Zeno Player v1.0.1
           body: |
-            Zeno Player v1.0.0 — first version.
+            Zeno Player v1.0.1 — Android 9 launch-crash fix.
 
-            A real Android video player: dual engine ExoPlayer + VLC
-            (one engine active at a time, automatic fallback), live
-            stability package (silent reconnect, 3-layer recovery,
-            watchdog, per-network buffer profiles), m3u / m3u8 / local
-            m3u / Stalker (MAC) sources split into Channels / Films /
-            Series, EPG, zapping, subtitles (SRT/ASS/VTT + download),
-            chapters, speed 0.25–4x, 10-band equalizer, volume boost to
-            200%, gestures, Chromecast, LAN (SMB/FTP/WebDAV/UPnP),
-            posters library (TMDb), resume, favorites, watch history,
-            auto intro/outro skip + auto next episode, PiP + background
-            play, sleep timer, kids lock, error reporting + self-test,
-            in-app updater, French UI, splash screen (1.5 s).
+            v1.0.0 crashed on first launch on Android 9 (API 28): the
+            MediaStore scan requested BUCKET_DISPLAY_NAME, a column
+            added in API 29. The scan is now API-aware (column only
+            on API 29+, safe getColumnIndex, whole scan wrapped in
+            try/catch) and the library load is guarded too, so a scan
+            failure degrades to an empty library instead of a crash.
+
+            Also fixed: v1.0.0 had NO global crash handler and crash
+            reports defaulted OFF, so no crash ever reached the
+            server. v1.0.1 installs a real uncaught-exception handler
+            that always saves the crash to Logs/zeno-player.log on
+            the device and sends the report automatically (on by
+            default, opt-out in Settings) — like Zeno Play.
 
             Universal APK: arm64-v8a + armeabi-v7a in one file — the
             same APK installs on phones, tablets, Android TV boxes and

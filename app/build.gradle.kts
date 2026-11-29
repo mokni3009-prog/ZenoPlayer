@@ -14,8 +14,8 @@ android {
         applicationId = "com.zenoplayer.app"
         minSdk = 26
         targetSdk = 34
-        versionCode = 1
-        versionName = "1.0.0"
+        versionCode = 2
+        versionName = "1.0.1"
         // Restrict packaged native libraries to the two ARM ABIs.
         // This is what actually limits the UNIVERSAL apk: the splits
         // include() list below only limits the per-ABI split APKs.

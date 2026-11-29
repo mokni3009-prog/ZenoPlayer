@@ -17,6 +17,10 @@ class ZenoPlayerApp : Application() {
         super.onCreate()
         ErrorReporter.init(BuildConfig.VERSION_NAME)
         Prefs.init(this)
+        // v1.0.1: real global crash handler — saves the crash to the
+        // local log AND sends the report automatically (opt-out in
+        // Settings). v1.0.0 only claimed to install one; it never did.
+        ErrorReporter.installCrashHandler(this)
     }
 
     companion object {

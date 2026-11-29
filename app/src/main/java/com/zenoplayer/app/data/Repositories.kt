@@ -6,6 +6,7 @@ import com.zenoplayer.app.VlcUserAgent
 
 import android.content.ContentUris
 import android.content.Context
+import android.os.Build
 import android.provider.MediaStore
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -26,55 +27,74 @@ import java.util.concurrent.TimeUnit
  */
 object MediaStoreRepository {
 
+    /**
+     * Device videos via MediaStore.
+     *
+     * ANDROID 9 FIX (v1.0.1): BUCKET_DISPLAY_NAME was added in
+     * API 29 — on API 28 the query throws (invalid column) and the
+     * uncaught exception in the launch coroutine killed the app on
+     * first launch. The column is now requested only on API 29+,
+     * read with getColumnIndex (never ...OrThrow), and the WHOLE
+     * scan is wrapped in try/catch returning an empty list — a
+     * MediaStore problem can never kill the app again, it just
+     * degrades to an empty device-videos list.
+     */
     suspend fun scanDeviceVideos(context: Context): List<LibraryItemEntity> =
         withContext(Dispatchers.IO) {
-            val out = mutableListOf<LibraryItemEntity>()
-            val projection = arrayOf(
-                MediaStore.Video.Media._ID,
-                MediaStore.Video.Media.TITLE,
-                MediaStore.Video.Media.DISPLAY_NAME,
-                MediaStore.Video.Media.DURATION,
-                MediaStore.Video.Media.DATE_ADDED,
-                MediaStore.Video.Media.BUCKET_DISPLAY_NAME
-            )
-            val cursor = context.contentResolver.query(
-                MediaStore.Video.Media.EXTERNAL_CONTENT_URI,
-                projection, null, null,
-                "${MediaStore.Video.Media.DATE_ADDED} DESC"
-            ) ?: return@withContext out
-            cursor.use {
-                val idCol = it.getColumnIndexOrThrow(MediaStore.Video.Media._ID)
-                val titleCol = it.getColumnIndexOrThrow(MediaStore.Video.Media.TITLE)
-                val nameCol = it.getColumnIndexOrThrow(MediaStore.Video.Media.DISPLAY_NAME)
-                val durCol = it.getColumnIndexOrThrow(MediaStore.Video.Media.DURATION)
-                val bucketCol = it.getColumnIndexOrThrow(MediaStore.Video.Media.BUCKET_DISPLAY_NAME)
-                while (it.moveToNext()) {
-                    val id = it.getLong(idCol)
-                    val uri = ContentUris.withAppendedId(
-                        MediaStore.Video.Media.EXTERNAL_CONTENT_URI, id
-                    ).toString()
-                    val title = it.getString(titleCol)
-                        ?: it.getString(nameCol)?.substringBeforeLast('.')
-                        ?: "Vidéo"
-                    out += LibraryItemEntity(
-                        id = "device-$id",
-                        title = title,
-                        kind = ContentKind.VIDEO.name,
-                        uri = uri,
-                        category = it.getString(bucketCol),
-                        posterUrl = null,
-                        posterPath = null,
-                        durationMs = it.getLong(durCol),
-                        year = null,
-                        synopsis = null,
-                        sourceId = null,
-                        seriesId = null,
-                        season = null,
-                        episode = null
-                    )
+            try {
+                val out = mutableListOf<LibraryItemEntity>()
+                val hasBucket = Build.VERSION.SDK_INT >= 29
+                val projection = buildList {
+                    add(MediaStore.Video.Media._ID)
+                    add(MediaStore.Video.Media.TITLE)
+                    add(MediaStore.Video.Media.DISPLAY_NAME)
+                    add(MediaStore.Video.Media.DURATION)
+                    add(MediaStore.Video.Media.DATE_ADDED)
+                    if (hasBucket) add(MediaStore.Video.Media.BUCKET_DISPLAY_NAME)
+                }.toTypedArray()
+                val cursor = context.contentResolver.query(
+                    MediaStore.Video.Media.EXTERNAL_CONTENT_URI,
+                    projection, null, null,
+                    "${MediaStore.Video.Media.DATE_ADDED} DESC"
+                ) ?: return@withContext out
+                cursor.use {
+                    val idCol = it.getColumnIndexOrThrow(MediaStore.Video.Media._ID)
+                    val titleCol = it.getColumnIndexOrThrow(MediaStore.Video.Media.TITLE)
+                    val nameCol = it.getColumnIndexOrThrow(MediaStore.Video.Media.DISPLAY_NAME)
+                    val durCol = it.getColumnIndexOrThrow(MediaStore.Video.Media.DURATION)
+                    val bucketCol = if (hasBucket) {
+                        it.getColumnIndex(MediaStore.Video.Media.BUCKET_DISPLAY_NAME)
+                    } else -1
+                    while (it.moveToNext()) {
+                        val id = it.getLong(idCol)
+                        val uri = ContentUris.withAppendedId(
+                            MediaStore.Video.Media.EXTERNAL_CONTENT_URI, id
+                        ).toString()
+                        val title = it.getString(titleCol)
+                            ?: it.getString(nameCol)?.substringBeforeLast('.')
+                            ?: "Vidéo"
+                        out += LibraryItemEntity(
+                            id = "device-$id",
+                            title = title,
+                            kind = ContentKind.VIDEO.name,
+                            uri = uri,
+                            category = if (bucketCol >= 0) it.getString(bucketCol) else null,
+                            posterUrl = null,
+                            posterPath = null,
+                            durationMs = it.getLong(durCol),
+                            year = null,
+                            synopsis = null,
+                            sourceId = null,
+                            seriesId = null,
+                            season = null,
+                            episode = null
+                        )
+                    }
                 }
+                out
+            } catch (_: Exception) {
+                emptyList()
             }
-            out
         }
 }
 

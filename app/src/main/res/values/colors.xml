@@ -15,6 +15,10 @@
     <color name="zeno_text2">#9DB0D4</color>
     <color name="zeno_text3">#64769C</color>
     <color name="zeno_red">#FF4D5E</color>
+    <!-- Adaptive-icon background (v1.0.1): the tile navy sampled
+         from the logo artwork, so the launcher tile is full-bleed
+         dark with no white square. -->
+    <color name="ic_launcher_background">#020F2F</color>
     <color name="zeno_white">#FFFFFF</color>
     <color name="zeno_black">#000000</color>
 

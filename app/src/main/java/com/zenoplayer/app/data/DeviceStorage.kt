@@ -19,12 +19,17 @@ import java.util.Locale
  *    settings, watch history / resume, EPG, self-test results).
  *    Nothing is stored in the cloud, nothing leaves the device.
  *    (Error reports are the only exception, and only when the user
- *    opts in — off by default, privacy first.)
+ *    (Error reports are the only exception: crash reports are
+ *    sent automatically — on by default, opt-out in Settings —
+ *    so a crash can be fixed. No listening/watching data is
+ *    ever sent.)
  * 2. Once the user grants file access, the app creates a dedicated
  *    folder "Zeno Player" in shared storage
  *    (/storage/emulated/0/Zeno Player/) with subfolders Playlists,
  *    Covers, EPG, Backups, Logs — and saves the app's data files
- *    there, plus regular backups/exports of the database.
+ *    there, plus regular backups/exports of the database. Crash
+ *    logs also land in Logs/ (local file first, always — even
+ *    when crash reporting is turned off in Settings).
  * 3. The LIVE Room database itself stays in internal storage
  *    (standard, fast, safe); the folder holds the data files and
  *    the database backups/exports.

@@ -100,9 +100,12 @@ object Prefs {
         get() = bool("cast_enabled", false)
         set(v) = setBool("cast_enabled", v)
 
-    /** Error reports are opt-in (privacy first): off by default. */
+    /** Crash reports are ON by default (opt-out in Settings) — like
+     *  Zeno Play: a crash must reach صحبوش or it can never be
+     *  fixed. Only errors and self-test results are ever sent,
+     *  never any listening/watching data. */
     var errorReporting: Boolean
-        get() = bool("error_reporting", false)
+        get() = bool("error_reporting", true)
         set(v) = setBool("error_reporting", v)
 
     var pipAuto: Boolean

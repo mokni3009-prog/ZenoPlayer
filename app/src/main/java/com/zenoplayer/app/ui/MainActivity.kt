@@ -322,7 +322,13 @@ class MainActivity : FullScreenActivity() {
     private fun loadLibrary() {
         lifecycleScope.launch {
             // Device videos (MediaStore) are merged with list content.
-            val device = MediaStoreRepository.scanDeviceVideos(this@MainActivity)
+            // v1.0.1: never let a scan failure kill the launch — an
+            // empty device list degrades to an empty library.
+            val device = try {
+                MediaStoreRepository.scanDeviceVideos(this@MainActivity)
+            } catch (_: Exception) {
+                emptyList()
+            }
             val stored = withContext(Dispatchers.IO) { dao.all() }
             val byId = stored.associateBy { it.id }
             val merged = (device + stored.filter { it.sourceId != null })
