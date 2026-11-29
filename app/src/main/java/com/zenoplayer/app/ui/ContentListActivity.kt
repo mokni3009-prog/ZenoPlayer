@@ -9,7 +9,7 @@ import androidx.lifecycle.lifecycleScope
 import androidx.recyclerview.widget.GridLayoutManager
 import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.RecyclerView
-import com.zenoplayer.app.FullScreenActivity
+import com.zenoplayer.app.ui.FullScreenActivity
 import com.zenoplayer.app.R
 import com.zenoplayer.app.ZenoPlayerApp
 import com.zenoplayer.app.data.AppDatabase

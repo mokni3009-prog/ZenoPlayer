@@ -11,7 +11,7 @@ import android.widget.Switch
 import android.widget.TextView
 import android.widget.Toast
 import androidx.lifecycle.lifecycleScope
-import com.zenoplayer.app.FullScreenActivity
+import com.zenoplayer.app.ui.FullScreenActivity
 import com.zenoplayer.app.Prefs
 import com.zenoplayer.app.R
 import com.zenoplayer.app.update.UpdateChecker

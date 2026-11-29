@@ -39,6 +39,11 @@ class CastManager(private val context: Context) {
                         onSessionChanged?.invoke(false)
                     }
 
+                    override fun onSessionResuming(s: CastSession, id: String) {
+                        session = s
+                        onSessionChanged?.invoke(true)
+                    }
+
                     override fun onSessionResumed(s: CastSession, wasSuspended: Boolean) {
                         session = s
                         onSessionChanged?.invoke(true)

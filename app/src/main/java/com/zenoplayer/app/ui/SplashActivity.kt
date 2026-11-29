@@ -9,7 +9,7 @@ import android.os.Looper
 import android.view.View
 import android.view.animation.AccelerateDecelerateInterpolator
 import android.widget.ImageView
-import com.zenoplayer.app.FullScreenActivity
+import com.zenoplayer.app.ui.FullScreenActivity
 import com.zenoplayer.app.R
 
 /**

@@ -76,7 +76,10 @@ class ExoEngine(private val context: Context) : IPlayerEngine {
     // Disk cache for timeshift / re-watch (technique 16).
     private val cache: SimpleCache by lazy {
         val dir = File(context.cacheDir, "exo_cache")
-        SimpleCache(dir, NoOpCacheEvictor(), null)
+        SimpleCache(
+            dir, NoOpCacheEvictor(),
+            androidx.media3.database.StandaloneDatabaseProvider(context)
+        )
     }
 
     private fun loadControl(): LoadControl {
@@ -111,8 +114,18 @@ class ExoEngine(private val context: Context) : IPlayerEngine {
         // an audio processor in the renderers factory — the same
         // approach as Zeno Play v1.0.14. The factory is built by ONE
         // shared helper so every rebuild path keeps the gain stage.
-        val renderersFactory = DefaultRenderersFactory(context).apply {
-            setAudioProcessors(gainProcessor)
+        val renderersFactory = object : DefaultRenderersFactory(context) {
+            override fun buildAudioSink(
+                context: Context,
+                enableFloatOutput: Boolean,
+                enableAudioTrackPlaybackParams: Boolean
+            ): androidx.media3.exoplayer.audio.AudioSink? {
+                return androidx.media3.exoplayer.audio.DefaultAudioSink.Builder(context)
+                    .setEnableFloatOutput(enableFloatOutput)
+                    .setEnableAudioTrackPlaybackParams(enableAudioTrackPlaybackParams)
+                    .setAudioProcessors(arrayOf<AudioProcessor>(gainProcessor))
+                    .build()
+            }
         }
         return ExoPlayer.Builder(context, renderersFactory)
             .setTrackSelector(trackSelector)
@@ -166,7 +179,7 @@ class ExoEngine(private val context: Context) : IPlayerEngine {
             val s = when (state) {
                 Player.STATE_IDLE -> EngineState.Idle
                 Player.STATE_BUFFERING -> EngineState.Buffering
-                Player.STATE_READY -> if (isPlaying) EngineState.Playing else EngineState.Paused
+                Player.STATE_READY -> if (player?.isPlaying == true) EngineState.Playing else EngineState.Paused
                 Player.STATE_ENDED -> EngineState.Ended
                 else -> return
             }

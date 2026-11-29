@@ -141,7 +141,7 @@ object StalkerClient {
             page++
             if (page > 100_000) break // safety net, never a real limit
         }
-        StalkerListResult(out, totalItems.coerceAtLeast(out.size))
+        return StalkerListResult(out, totalItems.coerceAtLeast(out.size))
     }
 
     /** Helper: run the blocking paged fetch on the IO dispatcher. */
@@ -252,6 +252,7 @@ object StalkerClient {
             emptyList()
         }
     }
+}
 
 /**
  * XMLTV EPG parser (plan §5): current + next programme per channel.

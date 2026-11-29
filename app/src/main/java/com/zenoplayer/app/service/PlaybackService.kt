@@ -141,7 +141,7 @@ class PlaybackService : Service() {
                     .setShowActionsInCompactView(0, 1, 2)
                     .setMediaSession(
                         c?.getMediaSession()?.sessionToken?.let {
-                            androidx.media.session.MediaSessionCompat.Token.fromToken(it)
+                            android.support.v4.media.session.MediaSessionCompat.Token.fromToken(it)
                         }
                     )
             )

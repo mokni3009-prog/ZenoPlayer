@@ -18,6 +18,7 @@ import android.widget.ProgressBar
 import android.widget.Spinner
 import android.widget.TextView
 import android.widget.Toast
+import androidx.activity.addCallback
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AlertDialog
 import androidx.core.content.ContextCompat
@@ -25,7 +26,7 @@ import androidx.lifecycle.lifecycleScope
 import androidx.recyclerview.widget.GridLayoutManager
 import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.RecyclerView
-import com.zenoplayer.app.FullScreenActivity
+import com.zenoplayer.app.ui.FullScreenActivity
 import com.zenoplayer.app.Prefs
 import com.zenoplayer.app.R
 import com.zenoplayer.app.ZenoPlayerApp
