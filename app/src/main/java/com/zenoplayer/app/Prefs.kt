@@ -51,6 +51,14 @@ object Prefs {
         get() = bool("auto_next", true)
         set(v) = setBool("auto_next", v)
 
+    // --- Network ---
+    /** Selected DNS provider (plan 12-ج): "cloudflare" (default)
+     *  or "google". Read at every lookup, so a switch in Settings
+     *  applies to the next request without a restart. */
+    var dnsProvider: String
+        get() = str("dns_provider", "cloudflare")
+        set(v) = setStr("dns_provider", v)
+
     // --- Competitive features (P0/P1, all OFF by default where they
     //     touch the network; ON where they are purely local) ---
     var volumeBoost: Boolean

@@ -1,5 +1,9 @@
 package com.zenoplayer.app.selftest
 
+import com.zenoplayer.app.DnsConfig
+
+import com.zenoplayer.app.VlcUserAgent
+
 import android.content.Context
 import android.content.pm.PackageManager
 import android.net.ConnectivityManager
@@ -9,6 +13,8 @@ import com.zenoplayer.app.data.AppDatabase
 import com.zenoplayer.app.data.M3uParser
 import com.zenoplayer.app.data.MediaStoreRepository
 import com.zenoplayer.app.player.EngineId
+import com.zenoplayer.app.player.PlaybackError
+import com.zenoplayer.app.player.StabilityCoordinator
 import com.zenoplayer.app.player.ExoEngine
 import com.zenoplayer.app.player.PlaySource
 import com.zenoplayer.app.player.VlcEngine
@@ -43,6 +49,8 @@ object SelfTest {
     }
 
     private val http = OkHttpClient.Builder()
+        .addInterceptor(VlcUserAgent.userAgentInterceptor())
+        .dns(DnsConfig.currentDns)
         .connectTimeout(8, TimeUnit.SECONDS)
         .readTimeout(10, TimeUnit.SECONDS)
         .build()
@@ -212,6 +220,193 @@ object SelfTest {
             )
         } catch (e: Exception) {
             Check("pipeline", "Chaîne de lecture", Status.FAIL, e.message ?: "Erreur")
+        }
+
+        // 12 — User-Agent = VLC (plan 12-ب): the exact string both
+        // engines present, derived from the bundled libVLC version.
+        checks += run {
+            val ua = VlcUserAgent.value
+            val ok = ua.matches(Regex("VLC/\\d+\\.\\d+\\.\\d+ LibVLC/\\d+\\.\\d+\\.\\d+"))
+            Check(
+                "ua", "User-Agent VLC",
+                if (ok) Status.PASS else Status.FAIL, ua
+            )
+        }
+
+        // 13 — Selected DNS resolves via DNS-over-HTTPS (plan 12-ج),
+        // never the system/network DNS. Skipped offline.
+        checks += if (net?.isConnected != true) {
+            Check("dns", "DNS", Status.SKIP, "Hors ligne — DNS non testé")
+        } else try {
+            val provider = com.zenoplayer.app.DnsConfig.selectedProvider()
+            val addresses = com.zenoplayer.app.DnsConfig.currentDns.lookup("example.com")
+            val answered = com.zenoplayer.app.DnsConfig.lastAnsweringProvider
+            Check(
+                "dns", "DNS (${provider.label})", Status.PASS,
+                "${addresses.size} adresse(s) — répondu par ${answered?.label ?: provider.label}"
+            )
+        } catch (e: Exception) {
+            Check("dns", "DNS", Status.FAIL, e.message ?: "Erreur")
+        }
+
+        // 14 — Coexistence: combined fault injection at the coordinator
+        // (plan §34). Pure logic, no playback: drives the single
+        // arbitration owner through multi-fault scenarios and asserts
+        // the exact action sequence — retry budget, coalescing of the
+        // same failure arriving twice, switch-once, offline defer,
+        // user-wins, and the per-mode activation table.
+        checks += try {
+            val failures = mutableListOf<String>()
+            fun expect(cond: Boolean, label: String) {
+                if (!cond) failures += label
+            }
+            // --- A: LIVE escalation — retry x3, switch, give up.
+            val cA = StabilityCoordinator()
+            val live = PlaySource(
+                id = "live1", title = "Live",
+                uri = "http://example.com/live.m3u8", isLive = true
+            )
+            cA.start(live, EngineId.EXO)
+            val a1 = cA.onSignal(StabilityCoordinator.Signal.EngineError(PlaybackError.NETWORK, "x"))
+            expect(
+                a1 is StabilityCoordinator.Action.RetrySameEngine && a1.backoffMs == 1000L && a1.atLiveEdge,
+                "A1 retry#1 1000ms live-edge"
+            )
+            expect(
+                cA.onSignal(StabilityCoordinator.Signal.EngineError(PlaybackError.NETWORK, "x")) is StabilityCoordinator.Action.None,
+                "A2 duplicate error coalesced"
+            )
+            expect(cA.onSignal(StabilityCoordinator.Signal.Freeze) is StabilityCoordinator.Action.None, "A3 freeze coalesced")
+            cA.resolveAction(a1.token)
+            val a2 = cA.onSignal(StabilityCoordinator.Signal.EngineError(PlaybackError.NETWORK, "x"))
+            expect(
+                a2 is StabilityCoordinator.Action.RetrySameEngine && a2.backoffMs == 2000L,
+                "A4 retry#2 2000ms"
+            )
+            cA.resolveAction(a2.token)
+            val a3 = cA.onSignal(StabilityCoordinator.Signal.EngineError(PlaybackError.NETWORK, "x"))
+            expect(
+                a3 is StabilityCoordinator.Action.RetrySameEngine && a3.backoffMs == 4000L,
+                "A5 retry#3 4000ms"
+            )
+            cA.resolveAction(a3.token)
+            val a4 = cA.onSignal(StabilityCoordinator.Signal.EngineError(PlaybackError.NETWORK, "x"))
+            expect(
+                a4 is StabilityCoordinator.Action.SwitchEngine && a4.next == EngineId.VLC,
+                "A6 switch->VLC"
+            )
+            expect(
+                cA.onSignal(StabilityCoordinator.Signal.PrepareTimeout) is StabilityCoordinator.Action.None,
+                "A7 timeout ignored during switch"
+            )
+            cA.resolveAction(a4.token)
+            expect(
+                cA.onSignal(StabilityCoordinator.Signal.EngineError(PlaybackError.NETWORK, "x")) is StabilityCoordinator.Action.GiveUp,
+                "A8 give-up after both engines"
+            )
+            val cA2 = StabilityCoordinator()
+            cA2.start(live, EngineId.EXO)
+            expect(
+                cA2.onSignal(StabilityCoordinator.Signal.EngineError(PlaybackError.DRM, "x")) is StabilityCoordinator.Action.GiveUp,
+                "A9 DRM give-up"
+            )
+
+            // --- B: LOCAL — no network retry, straight to switch.
+            val cB = StabilityCoordinator()
+            val local = PlaySource(
+                id = "loc1", title = "Local", uri = "file:///sdcard/film.mp4"
+            )
+            cB.start(local, EngineId.EXO)
+            val b1 = cB.onSignal(StabilityCoordinator.Signal.EngineError(PlaybackError.NETWORK, "x"))
+            expect(b1 is StabilityCoordinator.Action.SwitchEngine, "B1 local skips retry")
+            cB.resolveAction((b1 as StabilityCoordinator.Action.SwitchEngine).token)
+            expect(
+                cB.onSignal(StabilityCoordinator.Signal.EngineError(PlaybackError.CORRUPT_FILE, "x")) is StabilityCoordinator.Action.GiveUp,
+                "B2 give-up on VLC"
+            )
+
+            // --- C: OFFLINE defer, retry fires when network returns.
+            val cC = StabilityCoordinator()
+            val vod = PlaySource(
+                id = "vod1", title = "VOD", uri = "https://example.com/film.mp4"
+            )
+            cC.start(vod, EngineId.EXO)
+            expect(
+                cC.onSignal(
+                    StabilityCoordinator.Signal.NetworkClassChanged(
+                        com.zenoplayer.app.player.StabilityManager.NetworkClass.OFFLINE
+                    )
+                ) is StabilityCoordinator.Action.None,
+                "C0 offline noted"
+            )
+            val c1 = cC.onSignal(StabilityCoordinator.Signal.EngineError(PlaybackError.NETWORK, "x"))
+            expect(c1 is StabilityCoordinator.Action.DeferUntilNetwork, "C1 deferred while offline")
+            expect(cC.silentRetryCount() == 0, "C2 budget not burned")
+            expect(cC.onSignal(StabilityCoordinator.Signal.Freeze) is StabilityCoordinator.Action.None, "C3 freeze coalesced while deferred")
+            val c2 = cC.onSignal(
+                StabilityCoordinator.Signal.NetworkClassChanged(
+                    com.zenoplayer.app.player.StabilityManager.NetworkClass.FAST
+                )
+            )
+            expect(
+                c2 is StabilityCoordinator.Action.RetrySameEngine && !(c2 as StabilityCoordinator.Action.RetrySameEngine).atLiveEdge &&
+                    c2.backoffMs == 1000L,
+                "C4 deferred retry fires on return"
+            )
+
+            // --- D: user action cancels a pending retry.
+            val cD = StabilityCoordinator()
+            cD.start(vod, EngineId.EXO)
+            val d1 = cD.onSignal(StabilityCoordinator.Signal.EngineError(PlaybackError.NETWORK, "x"))
+            expect(d1 is StabilityCoordinator.Action.RetrySameEngine, "D1 retry decided")
+            expect(cD.onSignal(StabilityCoordinator.Signal.UserSeek) is StabilityCoordinator.Action.None, "D2 user seek noted")
+            expect(
+                !cD.isCurrent((d1 as StabilityCoordinator.Action.RetrySameEngine).token),
+                "D3 retry token dead"
+            )
+
+            // --- E: per-mode activation table + mode detection.
+            expect(
+                StabilityCoordinator.isActive(
+                    StabilityCoordinator.PlaybackMode.LIVE, StabilityCoordinator.Mechanism.BACK_TO_LIVE_EDGE
+                ),
+                "E1 live edge in LIVE"
+            )
+            expect(
+                !StabilityCoordinator.isActive(
+                    StabilityCoordinator.PlaybackMode.VOD, StabilityCoordinator.Mechanism.BACK_TO_LIVE_EDGE
+                ),
+                "E2 no live edge in VOD"
+            )
+            expect(
+                !StabilityCoordinator.isActive(
+                    StabilityCoordinator.PlaybackMode.LOCAL, StabilityCoordinator.Mechanism.SILENT_RETRY
+                ),
+                "E3 no silent retry in LOCAL"
+            )
+            expect(
+                StabilityCoordinator.isActive(
+                    StabilityCoordinator.PlaybackMode.LOCAL, StabilityCoordinator.Mechanism.RESUME_POSITION
+                ),
+                "E4 resume in LOCAL"
+            )
+            expect(StabilityCoordinator.modeFor(live) == StabilityCoordinator.PlaybackMode.LIVE, "E5 mode LIVE")
+            expect(StabilityCoordinator.modeFor(local) == StabilityCoordinator.PlaybackMode.LOCAL, "E6 mode LOCAL")
+            expect(StabilityCoordinator.modeFor(vod) == StabilityCoordinator.PlaybackMode.VOD, "E7 mode VOD")
+
+            if (failures.isEmpty()) {
+                Check(
+                    "coexist", "Stabilité combinée", Status.PASS,
+                    "5 scénarios, 26 assertions"
+                )
+            } else {
+                Check(
+                    "coexist", "Stabilité combinée", Status.FAIL,
+                    failures.joinToString("; ")
+                )
+            }
+        } catch (e: Exception) {
+            Check("coexist", "Stabilité combinée", Status.FAIL, e.message ?: "Erreur")
         }
 
         Result(checks)

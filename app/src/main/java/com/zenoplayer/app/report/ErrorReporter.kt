@@ -1,5 +1,9 @@
 package com.zenoplayer.app.report
 
+import com.zenoplayer.app.DnsConfig
+
+import com.zenoplayer.app.VlcUserAgent
+
 import android.content.Context
 import android.os.Build
 import kotlinx.coroutines.CoroutineScope
@@ -24,6 +28,8 @@ object ErrorReporter {
     private const val ENDPOINT = "https://zeno-crash-reporter.streammaster.workers.dev/report"
 
     private val http = OkHttpClient.Builder()
+        .addInterceptor(VlcUserAgent.userAgentInterceptor())
+        .dns(DnsConfig.currentDns)
         .connectTimeout(10, TimeUnit.SECONDS)
         .readTimeout(15, TimeUnit.SECONDS)
         .build()

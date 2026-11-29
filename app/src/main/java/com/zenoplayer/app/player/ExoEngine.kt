@@ -9,10 +9,10 @@ import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.Tracks
 import androidx.media3.datasource.DefaultDataSource
-import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.datasource.cache.CacheDataSource
 import androidx.media3.datasource.cache.NoOpCacheEvictor
 import androidx.media3.datasource.cache.SimpleCache
+import androidx.media3.datasource.okhttp.OkHttpDataSource
 import androidx.media3.common.audio.AudioProcessor
 import androidx.media3.common.audio.BaseAudioProcessor
 import androidx.media3.exoplayer.DefaultLoadControl
@@ -35,7 +35,11 @@ import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import com.zenoplayer.app.DnsConfig
+import com.zenoplayer.app.VlcUserAgent
 import java.io.File
+import java.util.concurrent.TimeUnit
+import okhttp3.OkHttpClient
 
 /**
  * ExoPlayer engine (plan §2a, §5, §15, §16).
@@ -97,11 +101,20 @@ class ExoEngine(private val context: Context) : IPlayerEngine {
     }
 
     private fun buildPlayer(headers: Map<String, String>): ExoPlayer {
-        val httpFactory = DefaultHttpDataSource.Factory()
-            .setUserAgent("ZenoPlayer/1.0.0 (Android)")
-            .setConnectTimeoutMs(10_000)
-            .setReadTimeoutMs(10_000)
-            .setAllowCrossProtocolRedirects(true)
+        // HTTP through OkHttp (plan 12-ج + 12-ب): the selected DNS
+        // (DNS-over-HTTPS to Cloudflare/Google — NEVER the network
+        // DNS) + the VLC User-Agent on every request. The per-source
+        // headers (Referer/Authorization…) ride as default request
+        // properties, as before.
+        val okHttpClient = OkHttpClient.Builder()
+            .dns(DnsConfig.currentDns)
+            .addInterceptor(VlcUserAgent.userAgentInterceptor())
+            .connectTimeout(10, TimeUnit.SECONDS)
+            .readTimeout(10, TimeUnit.SECONDS)
+            .followRedirects(true)
+            .build()
+        val httpFactory = OkHttpDataSource.Factory(okHttpClient)
+            .setUserAgent(VlcUserAgent.value)
             .setDefaultRequestProperties(headers)
         val dataSourceFactory = DefaultDataSource.Factory(context, httpFactory)
         val cacheSourceFactory = CacheDataSource.Factory()

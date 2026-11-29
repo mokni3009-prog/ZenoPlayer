@@ -212,13 +212,9 @@
 
     <!-- Library -->
     <string name="add_list">Ajouter une liste</string>
-    <string name="search_hint">Rechercher…</string>
     <string name="resume">Reprendre</string>
     <string name="library_empty">Aucune vidéo pour le moment.\nAjoutez une liste ou ouvrez un fichier.</string>
-    <string name="tab_library">Vidéothèque</string>
     <string name="tab_tv">Zeno TV</string>
-    <string name="tab_explorer">Explorateur</string>
-    <string name="tab_favorites">Favoris</string>
 
     <!-- Player -->
     <string name="back">Retour</string>
@@ -234,7 +230,6 @@
     <string name="more">Plus</string>
     <string name="seek_back">−10 s</string>
     <string name="seek_forward">+10 s</string>
-    <string name="live_badge">EN DIRECT</string>
     <string name="play">Lecture</string>
     <string name="pause">Pause</string>
     <string name="close">Fermer</string>
@@ -249,27 +244,22 @@
     <string name="settings_playback">Lecture</string>
     <string name="settings_network">Réseau</string>
     <string name="settings_about">À propos</string>
-    <string name="default_engine">Moteur par défaut</string>
-    <string name="auto_resume">Reprendre automatiquement</string>
-    <string name="skip_intro">Sauter l\'introduction</string>
-    <string name="skip_outro">Sauter le générique</string>
     <string name="auto_next_episode">Épisode suivant automatique</string>
     <string name="equalizer">Égaliseur</string>
     <string name="night_mode">Mode nuit</string>
     <string name="subtitles_download">Téléchargement des sous-titres</string>
     <string name="cast_enabled">Chromecast</string>
+    <string name="dns">DNS</string>
+    <string name="dns_note">Le moteur VLC utilise le DNS du système (aucun réglage possible).</string>
     <string name="opensubtitles_key_hint">Clé API OpenSubtitles (optionnel)</string>
     <string name="tmdb_key_hint">Clé API TMDb (optionnel)</string>
     <string name="check_update">Vérifier les mises à jour</string>
-    <string name="self_test">Autotest</string>
     <string name="error_reporting">Envoyer les rapports d\'erreurs</string>
 
     <!-- Self-test -->
     <string name="self_test_desc">Vérifie tous les éléments de l\'application : moteurs, base de données, réseau, autorisations et services.</string>
     <string name="run_self_test">Lancer l\'autotest</string>
-    <string name="send_report">Envoyer le rapport</string>
     <string name="self_test_running">Test en cours…</string>
-    <string name="self_test_done">%1$d réussi(s) · %2$d échoué(s) · %3$d ignoré(s)</string>
 
     <!-- Lists -->
     <string name="add_list_title">Ajouter une liste</string>
@@ -288,10 +278,9 @@
     <string name="import_done">Chargé : %1$d chaîne(s) · %2$d film(s) · %3$d série(s)\nEPG : %4$d programme(s)</string>
     <string name="import_mismatch">Attention : compteurs différents — %1$d découvert(s), %2$d chargé(s)</string>
     <string name="import_malformed">%1$d ligne(s) sans URL ignorée(s)</string>
-    <string name="import_failed">Échec de l\\'import : %1$s</string>
+    <string name="import_failed">Échec de l\'import : %1$s</string>
     <string name="list_added">Liste ajoutée : %1$d chaîne(s), %2$d film(s), %3$d série(s)</string>
     <string name="list_add_failed">Impossible d\'ajouter cette liste</string>
-    <string name="cancel">Annuler</string>
     <string name="add">Ajouter</string>
     <string name="open_stream">Ouvrir un flux</string>
     <string name="open_stream_hint">URL du flux (m3u8, mp4, RTSP…)</string>
@@ -301,10 +290,8 @@
     <string name="update_check_failed">Vérification impossible</string>
     <string name="update_downloading">Téléchargement… %1$d%%</string>
     <string name="update_download_failed">Téléchargement échoué</string>
-    <string name="report_sent">Rapport envoyé, merci !</string>
     <string name="version_format">Version %1$s</string>
     <string name="speed_format">Vitesse : %1$s×</string>
-    <string name="engine_switched">Moteur : %1$s</string>
     <string name="engine_exo">Moteur ExoPlayer</string>
     <string name="engine_vlc">Moteur VLC</string>
     <string name="sleep_timer">Minuteur d\'arrêt</string>
@@ -320,19 +307,12 @@
     <string name="series">Séries</string>
     <string name="lan_browse">Réseau local (LAN)</string>
     <string name="lan_coming">Parcours LAN : ajoutez un partage SMB/FTP dans les paramètres réseau</string>
-    <string name="intro_skipped">Introduction sautée (chapitres)</string>
-    <string name="intro_skipped_source">Introduction sautée (marqueurs de la source)</string>
-    <string name="outro_skipped">Générique sauté (chapitres)</string>
-    <string name="outro_skipped_source">Générique sauté (marqueurs de la source)</string>
-    <string name="outro_next_auto">Générique détecté — épisode suivant…</string>
-    <string name="episode_done_next">Épisode terminé — passage au suivant…</string>
     <string name="no_subtitles">Aucun sous-titre disponible</string>
     <string name="no_audio_tracks">Aucune piste audio</string>
 </resources>
     <string name="error_no_permission">Autorisez l\'accès aux vidéos pour afficher votre bibliothèque.</string>
 
     <!-- Update -->
-    <string name="update_available">Nouvelle version disponible</string>
     <string name="update_download">Télécharger</string>
     <string name="update_later">Plus tard</string>
 </resources>

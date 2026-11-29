@@ -1,5 +1,9 @@
 package com.zenoplayer.app.data
 
+import com.zenoplayer.app.DnsConfig
+
+import com.zenoplayer.app.VlcUserAgent
+
 import android.content.Context
 import android.net.Uri
 import kotlinx.coroutines.Dispatchers
@@ -63,6 +67,8 @@ object SourceImporter {
     private const val BATCH = 500
 
     private val http = OkHttpClient.Builder()
+        .addInterceptor(VlcUserAgent.userAgentInterceptor())
+        .dns(DnsConfig.currentDns)
         .connectTimeout(15, TimeUnit.SECONDS)
         .readTimeout(60, TimeUnit.SECONDS)
         .build()

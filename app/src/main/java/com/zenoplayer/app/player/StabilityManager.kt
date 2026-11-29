@@ -78,10 +78,6 @@ class StabilityManager(private val context: Context) {
     private val _networkClass = MutableStateFlow(NetworkClass.FAST)
     val networkClass: StateFlow<NetworkClass> = _networkClass
 
-    /** Consecutive silent retries for the current item. */
-    var silentRetries = 0
-        private set
-
     /** The engine that won for this channel during this session (§16). */
     var stickyEngine: EngineId? = null
         private set
@@ -128,26 +124,19 @@ class StabilityManager(private val context: Context) {
         // Reset bandwidth estimation on network-type change (technique 12).
         if (next != _networkClass.value) {
             _networkClass.value = next
-            silentRetries = 0
         }
     }
 
     fun bufferProfile(): BufferProfile =
         PROFILES[_networkClass.value] ?: PROFILES.getValue(NetworkClass.FAST)
 
-    /** Layer 1: same engine, classified retry. Returns true if a retry
-     *  is still allowed (backoff handled by the caller). */
-    fun noteSilentRetry(): Boolean {
-        silentRetries++
-        return silentRetries <= MAX_SILENT_RETRIES
-    }
-
-    fun resetRetries() {
-        silentRetries = 0
-    }
-
-    fun backoffMs(): Long =
-        RETRY_BACKOFF_BASE_MS * (1L shl (silentRetries - 1).coerceAtLeast(0))
+    // NOTE (plan §34): the silent-retry budget, the backoff and the
+    // switch-once rule used to live here (noteSilentRetry /
+    // resetRetries / backoffMs). They now belong to StabilityCoordinator,
+    // the single arbitration owner — this class keeps the network
+    // profiles, the watchdog and the sticky engine only. The budget
+    // constants above (MAX_SILENT_RETRIES, RETRY_BACKOFF_BASE_MS) are
+    // still read by the coordinator.
 
     fun markEngineWin(engine: EngineId) {
         stickyEngine = engine

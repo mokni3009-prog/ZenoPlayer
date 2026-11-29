@@ -24,6 +24,14 @@ import org.videolan.libvlc.MediaPlayer
  * translated from the same buffer profiles as ExoPlayer, adaptive
  * logic with width/height/bandwidth caps, manual catch-up rate
  * 1.02-1.04x for live (the shared layer watches the lag).
+ *
+ * DNS (plan 12-ج, HONEST LIMIT): libVLC resolves hostnames through
+ * the system DNS — it has no app-level DNS override, so the DNS
+ * selected in Settings does NOT change this engine's resolution.
+ * ExoPlayer stays the default engine, so the selected DNS covers the
+ * normal playback path; VLC is fallback-only for formats ExoPlayer
+ * cannot play. (User-Agent is likewise libVLC's own default here —
+ * never overridden, plan 12-ب.)
  */
 class VlcEngine(private val context: Context) : IPlayerEngine {
 

@@ -49,6 +49,28 @@ class SettingsActivity : FullScreenActivity() {
             override fun onNothingSelected(parent: android.widget.AdapterView<*>?) {}
         }
 
+        // DNS (plan 12-ج): Cloudflare (default) or Google — applies
+        // to the next request, no restart (DnsConfig reads Prefs per lookup).
+        val dnsSpinner = findViewById<Spinner>(R.id.spinnerDns)
+        val dnsAdapter = ArrayAdapter.createFromResource(
+            this, R.array.dns_options,
+            android.R.layout.simple_spinner_item
+        ).apply {
+            setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item)
+        }
+        dnsSpinner.adapter = dnsAdapter
+        val dnsValues = resources.getStringArray(R.array.dns_values)
+        dnsSpinner.setSelection(dnsValues.indexOf(Prefs.dnsProvider).coerceAtLeast(0))
+        dnsSpinner.onItemSelectedListener = object : android.widget.AdapterView.OnItemSelectedListener {
+            override fun onItemSelected(
+                parent: android.widget.AdapterView<*>?, view: View?, position: Int, id: Long
+            ) {
+                Prefs.dnsProvider = dnsValues[position]
+            }
+
+            override fun onNothingSelected(parent: android.widget.AdapterView<*>?) {}
+        }
+
         bindSwitch(R.id.switchResume, Prefs.autoResume) { Prefs.autoResume = it }
         bindSwitch(R.id.switchSkipIntro, Prefs.skipIntro) { Prefs.skipIntro = it }
         bindSwitch(R.id.switchSkipOutro, Prefs.skipOutro) { Prefs.skipOutro = it }

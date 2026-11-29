@@ -1,5 +1,9 @@
 package com.zenoplayer.app.feature
 
+import com.zenoplayer.app.DnsConfig
+
+import com.zenoplayer.app.VlcUserAgent
+
 import jcifs.CIFSContext
 import jcifs.config.PropertyConfiguration
 import jcifs.context.BaseContext
@@ -25,6 +29,8 @@ object LanBrowser {
     data class LanEntry(val name: String, val url: String, val isDirectory: Boolean)
 
     private val http = OkHttpClient.Builder()
+        .addInterceptor(VlcUserAgent.userAgentInterceptor())
+        .dns(DnsConfig.currentDns)
         .connectTimeout(10, TimeUnit.SECONDS)
         .readTimeout(20, TimeUnit.SECONDS)
         .build()

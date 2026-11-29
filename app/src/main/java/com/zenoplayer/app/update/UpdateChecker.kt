@@ -1,5 +1,9 @@
 package com.zenoplayer.app.update
 
+import com.zenoplayer.app.DnsConfig
+
+import com.zenoplayer.app.VlcUserAgent
+
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
@@ -28,6 +32,8 @@ object UpdateChecker {
     private const val API_URL = "https://api.github.com/repos/$REPO/releases/latest"
 
     private val http = OkHttpClient.Builder()
+        .addInterceptor(VlcUserAgent.userAgentInterceptor())
+        .dns(DnsConfig.currentDns)
         .connectTimeout(10, TimeUnit.SECONDS)
         .readTimeout(30, TimeUnit.SECONDS)
         .build()

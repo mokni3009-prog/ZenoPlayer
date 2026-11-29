@@ -16,4 +16,12 @@
         <item>Lien m3u8 (HLS)</item>
         <item>Portail Stalker (MAC)</item>
     </string-array>
+    <string-array name="dns_options">
+        <item>Cloudflare (1.1.1.1)</item>
+        <item>Google (8.8.8.8)</item>
+    </string-array>
+    <string-array name="dns_values">
+        <item>cloudflare</item>
+        <item>google</item>
+    </string-array>
 </resources>

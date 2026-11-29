@@ -79,6 +79,14 @@ class PlayerController(private val context: Context) {
 
     val stability = StabilityManager(context)
 
+    /**
+     * The SINGLE arbitration owner for every stability action (plan
+     * §34): all recovery decisions (retry / switch / give-up / defer)
+     * are taken here. The controller only EXECUTES the action the
+     * coordinator returns — no stability code path decides on its own.
+     */
+    private val coordinator = StabilityCoordinator()
+
     private var engine: IPlayerEngine? = null
     private var currentEngineId: EngineId = EngineId.EXO
     private var currentSource: PlaySource? = null
@@ -87,12 +95,24 @@ class PlayerController(private val context: Context) {
     private var skip: SkipManager.SkipPoints? = null
     private var introSkipped = false
     private var outroHandled = false
-    private var switchedOnce = false
-    private val failedPairs = mutableSetOf<Pair<String, EngineId>>()
     private var prepareTimeoutJob: kotlinx.coroutines.Job? = null
     private var eventJob: kotlinx.coroutines.Job? = null
     private var stateJob: kotlinx.coroutines.Job? = null
-    private var freezeCheckDone = false
+    private var networkJob: kotlinx.coroutines.Job? = null
+
+    init {
+        // Network class changes feed the coordinator: OFFLINE defers
+        // retries (rule 5), and the return of the network fires a
+        // deferred retry. Ignored while idle (no item playing).
+        networkJob = scope.launch {
+            stability.networkClass.collect { cls ->
+                val action = coordinator.onSignal(
+                    StabilityCoordinator.Signal.NetworkClassChanged(cls)
+                )
+                executeStabilityAction(action)
+            }
+        }
+    }
 
     var onRequestNextEpisode: (() -> Unit)? = null
     var onEnded: (() -> Unit)? = null
@@ -126,9 +146,7 @@ class PlayerController(private val context: Context) {
         skip = SkipManager.computeSkip(source)
         introSkipped = false
         outroHandled = false
-        switchedOnce = false
-        freezeCheckDone = false
-        stability.resetRetries()
+        coordinator.start(source, first)
         _uiState.value = _uiState.value.copy(
             title = source.title, isLive = source.isLive, engine = first,
             durationMs = 0L, positionMs = startPositionMs
@@ -212,8 +230,13 @@ class PlayerController(private val context: Context) {
         prepareTimeoutJob = scope.launch {
             delay(StabilityManager.PREPARE_TIMEOUT_MS)
             // Still preparing after the timeout = frozen engine (§7).
+            // The coordinator decides (rule 4) — and coalesces it if a
+            // switch is already in flight.
             if (_uiState.value.engineState is EngineState.Preparing) {
-                onEngineError(PlaybackError.ENGINE_CRASH, "Prepare timeout")
+                val action = coordinator.onSignal(
+                    StabilityCoordinator.Signal.PrepareTimeout
+                )
+                executeStabilityAction(action)
             }
         }
     }
@@ -291,62 +314,74 @@ class PlayerController(private val context: Context) {
     // ------------------------------------------------------------------
 
     private fun onFreeze() {
-        if (freezeCheckDone) return
-        freezeCheckDone = true
-        onEngineError(PlaybackError.ENGINE_CRASH, "Playback frozen (watchdog)")
+        // Watchdog freeze -> the coordinator decides (rule 4: a frozen
+        // engine is never retried on itself). The old one-shot flag is
+        // gone: a freeze that persists after a recovery escalates
+        // through the coordinator instead of being ignored.
+        val action = coordinator.onSignal(StabilityCoordinator.Signal.Freeze)
+        executeStabilityAction(action)
     }
 
     private fun onEngineError(error: PlaybackError, message: String) {
+        // EVERY stability decision goes through the coordinator (§34).
+        // The same failure arrives twice (engine event AND engine
+        // state) — the coordinator coalesces the second copy into the
+        // in-flight action, so the retry budget is never counted twice.
+        val action = coordinator.onSignal(
+            StabilityCoordinator.Signal.EngineError(error, message)
+        )
+        executeStabilityAction(action)
+    }
+
+    /**
+     * The ONE place that executes stability actions. The coordinator
+     * decides; this function only carries the decision out (engine
+     * lifecycle, snapshot, UI events). The position is read live at
+     * execution time — never frozen into the decision.
+     */
+    private fun executeStabilityAction(action: StabilityCoordinator.Action) {
         val source = currentSource ?: return
-        when (error) {
-            PlaybackError.NETWORK -> {
-                // Layer 1: silent retry on the same engine (§16).
-                if (stability.noteSilentRetry()) {
-                    scope.launch {
-                        delay(stability.backoffMs())
-                        engine?.prepare(source, engine?.currentPositionMs() ?: 0L)
-                    }
-                    return
+        when (action) {
+            is StabilityCoordinator.Action.RetrySameEngine -> {
+                scope.launch {
+                    delay(action.backoffMs)
+                    // The user may have acted meanwhile — a dead token
+                    // means the retry is dropped (rule 1).
+                    if (!coordinator.isCurrent(action.token)) return@launch
+                    val pos = engine?.currentPositionMs() ?: snapshot.positionMs
+                    // Rule 10: a recovery re-prepare re-arms auto-skip.
+                    introSkipped = false
+                    outroHandled = false
+                    engine?.prepare(source, pos)
+                    coordinator.resolveAction(action.token)
                 }
             }
-            PlaybackError.SOURCE_NOT_FOUND -> {
-                stop()
-                _events.tryEmit(
-                    UiEvent.Error(context.getString(com.zenoplayer.app.R.string.error_play))
-                )
-                return
-            }
-            PlaybackError.DRM -> {
-                stop()
-                _events.tryEmit(
-                    UiEvent.Error(context.getString(com.zenoplayer.app.R.string.error_play))
-                )
-                return
-            }
-            else -> { /* fall through to the engine switch */ }
-        }
-        // Layer 3: switch engine once (§7). Session blacklist: a failed
-        // (item, engine) pair is never retried in this session.
-        val pair = source.id to currentEngineId
-        if (!switchedOnce && pair !in failedPairs) {
-            failedPairs += pair
-            switchedOnce = true
-            val next = EngineRouter.nextEngine(currentEngineId)
-            if (next != null) {
+            is StabilityCoordinator.Action.SwitchEngine -> {
                 snapshot = snapshot.copy(
                     positionMs = engine?.currentPositionMs() ?: snapshot.positionMs,
                     wasPlaying = true
                 )
-                stability.markEngineWin(next)
-                startEngine(next, source, snapshot.positionMs)
-                return
+                stability.markEngineWin(action.next)
+                introSkipped = false
+                outroHandled = false
+                startEngine(action.next, source, snapshot.positionMs)
+                coordinator.resolveAction(action.token)
+            }
+            is StabilityCoordinator.Action.DeferUntilNetwork -> {
+                // Nothing to do — the retry fires when the network
+                // returns (NetworkClassChanged signal, rule 5).
+            }
+            is StabilityCoordinator.Action.GiveUp -> {
+                coordinator.resolveAction(action.token)
+                stop()
+                _events.tryEmit(
+                    UiEvent.Error(context.getString(com.zenoplayer.app.R.string.error_play))
+                )
+            }
+            is StabilityCoordinator.Action.None -> {
+                // Coalesced duplicate, user won, or nothing to do.
             }
         }
-        // Both engines tried — honest error, no infinite loop.
-        stop()
-        _events.tryEmit(
-            UiEvent.Error(context.getString(com.zenoplayer.app.R.string.error_play))
-        )
     }
 
     private fun restoreTrackSelection() {
@@ -373,6 +408,8 @@ class PlayerController(private val context: Context) {
     }
 
     fun pause() {
+        // Manual pause beats any pending automatic action (rule 1).
+        coordinator.onSignal(StabilityCoordinator.Signal.UserPause)
         snapshot = snapshot.copy(
             positionMs = engine?.currentPositionMs() ?: snapshot.positionMs,
             wasPlaying = false
@@ -381,6 +418,8 @@ class PlayerController(private val context: Context) {
     }
 
     fun seekTo(positionMs: Long) {
+        // Manual seek beats any pending automatic action (rule 1).
+        coordinator.onSignal(StabilityCoordinator.Signal.UserSeek)
         engine?.seekTo(positionMs)
         introSkipped = true // manual seek cancels the intro jump
     }
@@ -438,11 +477,14 @@ class PlayerController(private val context: Context) {
     fun switchEngine(id: EngineId) {
         val source = currentSource ?: return
         if (id == currentEngineId) return
+        // Manual switch beats any pending automatic action (rule 1)
+        // and resets the once-per-item automatic budget.
+        coordinator.onSignal(StabilityCoordinator.Signal.UserSwitchEngine)
+        coordinator.setCurrentEngine(id)
         snapshot = snapshot.copy(
             positionMs = engine?.currentPositionMs() ?: snapshot.positionMs,
             wasPlaying = engine?.isPlaying() == true
         )
-        switchedOnce = false
         startEngine(id, source, snapshot.positionMs)
         _events.tryEmit(
             UiEvent.Toast(
@@ -458,6 +500,7 @@ class PlayerController(private val context: Context) {
         prepareTimeoutJob?.cancel()
         eventJob?.cancel()
         stateJob?.cancel()
+        coordinator.stop()
         releaseCurrentEngine()
         abandonAudioFocus()
         releaseWakeLock()
@@ -466,6 +509,7 @@ class PlayerController(private val context: Context) {
 
     fun release() {
         stop()
+        networkJob?.cancel()
         mediaSession?.release()
         mediaSession = null
         stability.stop()

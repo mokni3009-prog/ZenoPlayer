@@ -1,5 +1,9 @@
 package com.zenoplayer.app.data
 
+import com.zenoplayer.app.DnsConfig
+
+import com.zenoplayer.app.VlcUserAgent
+
 import android.content.ContentUris
 import android.content.Context
 import android.provider.MediaStore
@@ -78,6 +82,8 @@ object MediaStoreRepository {
 object StalkerClient {
 
     private val http = OkHttpClient.Builder()
+        .addInterceptor(VlcUserAgent.userAgentInterceptor())
+        .dns(DnsConfig.currentDns)
         .connectTimeout(15, TimeUnit.SECONDS)
         .readTimeout(30, TimeUnit.SECONDS)
         .build()
@@ -152,7 +158,6 @@ object StalkerClient {
                 "/portal.php?action=handshake&type=stb&token=&mac=" +
                 mac.uppercase()
             val req = Request.Builder().url(url)
-                .header("User-Agent", "Mozilla/5.0 (QtEmbedded; U; Linux; C)")
                 .build()
             try {
                 http.newCall(req).execute().use { resp ->
@@ -362,6 +367,8 @@ object EpgParser {
 object SubtitleDownloader {
 
     private val http = OkHttpClient.Builder()
+        .addInterceptor(VlcUserAgent.userAgentInterceptor())
+        .dns(DnsConfig.currentDns)
         .connectTimeout(15, TimeUnit.SECONDS)
         .readTimeout(30, TimeUnit.SECONDS)
         .build()
@@ -377,7 +384,6 @@ object SubtitleDownloader {
             "&languages=$languages"
         val req = Request.Builder().url(url)
             .header("Api-Key", apiKey)
-            .header("User-Agent", "ZenoPlayer v1.0.0")
             .build()
         try {
             http.newCall(req).execute().use { resp ->
@@ -422,6 +428,8 @@ object SubtitleDownloader {
 object TmdbClient {
 
     private val http = OkHttpClient.Builder()
+        .addInterceptor(VlcUserAgent.userAgentInterceptor())
+        .dns(DnsConfig.currentDns)
         .connectTimeout(15, TimeUnit.SECONDS)
         .readTimeout(30, TimeUnit.SECONDS)
         .build()

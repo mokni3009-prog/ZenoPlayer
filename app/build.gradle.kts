@@ -120,6 +120,13 @@ dependencies {
     // OkHttp — M3U/EPG/subtitle downloads, in-app updater, error reports.
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
 
+    // DNS-over-HTTPS (plan 12-ج): the selected DNS provider.
+    implementation("com.squareup.okhttp3:okhttp-dnsoverhttps:4.12.0")
+
+    // Media3 OkHttp data source (plan 12-ج + 12-ب): ExoPlayer's HTTP
+    // through OkHttp, so it uses the selected DNS + the VLC User-Agent.
+    implementation("androidx.media3:media3-datasource-okhttp:1.5.1")
+
     // Chromecast — Cast SDK (sender): cast video to TV, phone stays remote.
     implementation("com.google.android.gms:play-services-cast-framework:21.4.0")
 
