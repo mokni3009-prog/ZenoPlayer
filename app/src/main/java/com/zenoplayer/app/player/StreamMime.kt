@@ -19,6 +19,8 @@ object StreamMime {
 
     const val HLS_MIME = "application/x-mpegURL"
     const val DASH_MIME = "application/dash+xml"
+    /** P-018: raw MPEG-TS MIME, forced by the TS ladder rungs. */
+    const val TS_MIME = "video/mp2t"
 
     /** MIME for [url], or null when the type cannot be determined. */
     fun getStreamMimeType(url: String, forceHls: Boolean = false): String? {

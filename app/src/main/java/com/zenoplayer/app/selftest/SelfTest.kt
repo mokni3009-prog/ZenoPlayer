@@ -16,6 +16,7 @@ import com.zenoplayer.app.data.MediaStoreRepository
 import com.zenoplayer.app.player.EngineId
 import com.zenoplayer.app.player.PlaybackError
 import com.zenoplayer.app.player.StabilityCoordinator
+import com.zenoplayer.app.player.StreamFormat
 import com.zenoplayer.app.player.ExoEngine
 import com.zenoplayer.app.player.PlaySource
 import com.zenoplayer.app.player.VlcEngine
@@ -311,7 +312,9 @@ object SelfTest {
             fun expect(cond: Boolean, label: String) {
                 if (!cond) failures += label
             }
-            // --- A: LIVE escalation — retry x3, switch, give up.
+            // --- A: LIVE escalation — P-045 table (5/15/30 s), then
+            // the P-018 format ladder (EXO_HLS → EXO_TS → VLC_HLS
+            // → VLC_TS, each rung once), then give up.
             val cA = StabilityCoordinator()
             val live = PlaySource(
                 id = "live1", title = "Live",
@@ -320,8 +323,8 @@ object SelfTest {
             cA.start(live, EngineId.EXO)
             val a1 = cA.onSignal(StabilityCoordinator.Signal.EngineError(PlaybackError.NETWORK, "x"))
             expect(
-                a1 is StabilityCoordinator.Action.RetrySameEngine && a1.backoffMs == 1000L && a1.atLiveEdge,
-                "A1 retry#1 1000ms live-edge"
+                a1 is StabilityCoordinator.Action.RetrySameEngine && a1.backoffMs == 5000L && a1.atLiveEdge,
+                "A1 retry#1 5000ms live-edge"
             )
             expect(
                 cA.onSignal(StabilityCoordinator.Signal.EngineError(PlaybackError.NETWORK, "x")) is StabilityCoordinator.Action.None,
@@ -331,35 +334,77 @@ object SelfTest {
             cA.resolveAction(a1.token)
             val a2 = cA.onSignal(StabilityCoordinator.Signal.EngineError(PlaybackError.NETWORK, "x"))
             expect(
-                a2 is StabilityCoordinator.Action.RetrySameEngine && a2.backoffMs == 2000L,
-                "A4 retry#2 2000ms"
+                a2 is StabilityCoordinator.Action.RetrySameEngine && a2.backoffMs == 15000L,
+                "A4 retry#2 15000ms"
             )
             cA.resolveAction(a2.token)
             val a3 = cA.onSignal(StabilityCoordinator.Signal.EngineError(PlaybackError.NETWORK, "x"))
             expect(
-                a3 is StabilityCoordinator.Action.RetrySameEngine && a3.backoffMs == 4000L,
-                "A5 retry#3 4000ms"
+                a3 is StabilityCoordinator.Action.RetrySameEngine && a3.backoffMs == 30000L,
+                "A5 retry#3 30000ms"
             )
             cA.resolveAction(a3.token)
             val a4 = cA.onSignal(StabilityCoordinator.Signal.EngineError(PlaybackError.NETWORK, "x"))
             expect(
-                a4 is StabilityCoordinator.Action.SwitchEngine && a4.next == EngineId.VLC,
-                "A6 switch->VLC"
+                a4 is StabilityCoordinator.Action.SwitchFormat && a4.format == StreamFormat.TS,
+                "A6 ladder EXO_HLS->EXO_TS"
             )
             expect(
                 cA.onSignal(StabilityCoordinator.Signal.PrepareTimeout) is StabilityCoordinator.Action.None,
                 "A7 timeout ignored during switch"
             )
             cA.resolveAction(a4.token)
+            val a5 = cA.onSignal(StabilityCoordinator.Signal.EngineError(PlaybackError.NETWORK, "x"))
+            expect(
+                a5 is StabilityCoordinator.Action.SwitchEngine && a5.next == EngineId.VLC &&
+                    a5.format == StreamFormat.HLS,
+                "A8 ladder EXO_TS->VLC_HLS"
+            )
+            cA.resolveAction(a5.token)
+            val a6 = cA.onSignal(StabilityCoordinator.Signal.EngineError(PlaybackError.NETWORK, "x"))
+            expect(
+                a6 is StabilityCoordinator.Action.SwitchFormat && a6.format == StreamFormat.TS,
+                "A9 ladder VLC_HLS->VLC_TS"
+            )
+            cA.resolveAction(a6.token)
             expect(
                 cA.onSignal(StabilityCoordinator.Signal.EngineError(PlaybackError.NETWORK, "x")) is StabilityCoordinator.Action.GiveUp,
-                "A8 give-up after both engines"
+                "A10 give-up after the last rung"
             )
             val cA2 = StabilityCoordinator()
             cA2.start(live, EngineId.EXO)
             expect(
                 cA2.onSignal(StabilityCoordinator.Signal.EngineError(PlaybackError.DRM, "x")) is StabilityCoordinator.Action.GiveUp,
-                "A9 DRM give-up"
+                "A11 DRM give-up"
+            )
+            // P-028: account-busy (429) uses the long table (8/25/50 s).
+            val cA3 = StabilityCoordinator()
+            cA3.start(live, EngineId.EXO)
+            val a12 = cA3.onSignal(
+                StabilityCoordinator.Signal.EngineError(PlaybackError.NETWORK, "x", 429)
+            )
+            expect(
+                a12 is StabilityCoordinator.Action.RetrySameEngine && a12.backoffMs == 8000L,
+                "A12 429 retry 8000ms"
+            )
+            // P-028: auth (401) never retries — the ladder advances.
+            val cA4 = StabilityCoordinator()
+            cA4.start(live, EngineId.EXO)
+            val a13 = cA4.onSignal(
+                StabilityCoordinator.Signal.EngineError(PlaybackError.UNKNOWN, "x", 401)
+            )
+            expect(
+                a13 is StabilityCoordinator.Action.SwitchFormat,
+                "A13 401 no retry, ladder advances"
+            )
+            // P-028: not-found (404) gives up at once.
+            val cA5 = StabilityCoordinator()
+            cA5.start(live, EngineId.EXO)
+            expect(
+                cA5.onSignal(
+                    StabilityCoordinator.Signal.EngineError(PlaybackError.NETWORK, "x", 404)
+                ) is StabilityCoordinator.Action.GiveUp,
+                "A14 404 give-up"
             )
 
             // --- B: LOCAL — no network retry, straight to switch.
@@ -371,9 +416,17 @@ object SelfTest {
             val b1 = cB.onSignal(StabilityCoordinator.Signal.EngineError(PlaybackError.NETWORK, "x"))
             expect(b1 is StabilityCoordinator.Action.SwitchEngine, "B1 local skips retry")
             cB.resolveAction((b1 as StabilityCoordinator.Action.SwitchEngine).token)
+            // P-046: a decoder error goes software-first once, then
+            // the ladder (already switched) gives up.
+            val b2 = cB.onSignal(StabilityCoordinator.Signal.EngineError(PlaybackError.CORRUPT_FILE, "x"))
+            expect(
+                b2 is StabilityCoordinator.Action.RetrySameEngine && b2.softwareFirst,
+                "B2 decode error software-first retry"
+            )
+            cB.resolveAction(b2.token)
             expect(
                 cB.onSignal(StabilityCoordinator.Signal.EngineError(PlaybackError.CORRUPT_FILE, "x")) is StabilityCoordinator.Action.GiveUp,
-                "B2 give-up on VLC"
+                "B3 give-up on VLC"
             )
 
             // --- C: OFFLINE defer, retry fires when network returns.
@@ -401,8 +454,8 @@ object SelfTest {
             )
             expect(
                 c2 is StabilityCoordinator.Action.RetrySameEngine && !(c2 as StabilityCoordinator.Action.RetrySameEngine).atLiveEdge &&
-                    c2.backoffMs == 1000L,
-                "C4 deferred retry fires on return"
+                    c2.backoffMs == 2500L,
+                "C4 deferred retry fires on return (2500ms)"
             )
 
             // --- D: user action cancels a pending retry.
@@ -448,7 +501,7 @@ object SelfTest {
             if (failures.isEmpty()) {
                 Check(
                     "coexist", "Stabilité combinée", Status.PASS,
-                    "5 scénarios, 26 assertions"
+                    "5 scénarios, 32 assertions"
                 )
             } else {
                 Check(

@@ -113,19 +113,36 @@ jobs:
           tag_name: ${{ github.ref_name }}
           name: Zeno Player ${{ github.ref_name }}
           body: |
-            Zeno Player v1.0.2 — playback-crash fix + m3u8 fix + crash-report redesign.
+            Zeno Player v1.0.2 — unified-numbering sweep (P-001…P-089): crash fix, m3u8 playback, streaming import, profiles, stability.
 
             - Fixed the crash on video start (ExoPlayer cache released properly,
               VLC surface lifecycle hardened, watchdog + position loop cancelled).
             - m3u8 links now play: explicit HLS MIME (incl. extension-less IPTV
-              URLs like get.php), one-shot HLS retry, HLS pre-check, DASH support,
-              no caching of live HLS, per-channel headers (EXTVLCOPT / KODIPROP /
-              EXTHTTP / `|`), VLC User-Agent + headers.
+              URLs like get.php), one-shot HLS retry (IO + parse errors),
+              HLS pre-check, DASH + RTSP support, no caching of live HLS,
+              per-channel headers (EXTVLCOPT / KODIPROP / EXTHTTP / `|`),
+              VLC User-Agent + headers, alternate-UA retry on 401/403.
+            - Streaming M3U parser (TV v1.0.6 pattern): linear attrs, no
+              quadratic regex, first-comma-outside-quotes titles, `#`
+              directives never kill an entry, `.ts` is live, media-playlist
+              detection from content, malformed counter.
+            - Import: temp file, 1000-entry batches, two-pass discovery +
+              load, single transaction, generational switch, verify-after-
+              commit, orphan sweep, HTTP 884 accepted with body / rejected
+              empty, host cooldown, ETag/304, BOM + charset, classified
+              error messages, stable ids, key aliases, shrink guard.
+            - Stability: format ladder EXO_HLS → EXO_TS → VLC_HLS → VLC_TS,
+              per-item engine lessons, staged recovery, per-mode retry
+              tables, graded cooldowns, learned buffer, stutter detector,
+              buffer failover, VOD quality watchdog, dead-stream cooldown,
+              tune budget 60 s, first-frame watchdog 8 s, decoder
+              software-first rebuild, Auto ×0.8 + screen cap, VLC
+              adaptive-logic=highest + adaptive caching.
             - Crash reports redesigned: disk queue + background flush, correct
               server payload, scrubbed (no user data ever leaves the device),
               previous-session crash detection, OOM-safe mini payloads.
-            - Libraries + SDKs updated to latest stable (AGP 9.3.1, Kotlin 2.4.21,
-              Media3 1.11.1, OkHttp 5.5.1, Room 2.8.5); minSdk 23, targetSdk 36.
+            - Libraries updated to latest stable (AGP 9.5.3, Kotlin 2.4.21,
+              Media3 1.11.1, OkHttp 5.4.0, Room 2.8.5); minSdk 23, targetSdk 36.
 
             Universal APK: arm64-v8a + armeabi-v7a in one file — the
             same APK installs on phones, tablets, Android TV boxes and

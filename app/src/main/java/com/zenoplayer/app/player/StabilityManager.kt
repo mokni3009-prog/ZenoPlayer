@@ -5,6 +5,7 @@ import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
 import android.net.NetworkRequest
+import com.zenoplayer.app.Prefs
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -84,6 +85,18 @@ class StabilityManager(private val context: Context) {
         const val MAX_SILENT_RETRIES = 3
         /** Backoff between silent retries (ms), doubled each time. */
         const val RETRY_BACKOFF_BASE_MS = 1_000L
+
+        // P-039 / P-040 — learned buffer + stutter detector.
+        const val MAX_BUFFER_LEVEL = 2
+        const val STUTTER_WINDOW_MS = 120_000L
+        const val STUTTER_COUNT = 3
+        const val SEEK_IGNORE_MS = 4_000L
+        const val CLEAN_PLAY_SECONDS = 120L
+        const val CLEAN_PLAYS_TO_SHRINK = 5
+
+        // P-047 — bandwidth estimate persistence.
+        const val BANDWIDTH_PERSIST_INTERVAL_MS = 5_000L
+        const val BANDWIDTH_ESTIMATE_TTL_MS = 60 * 60 * 1000L
     }
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
@@ -141,8 +154,113 @@ class StabilityManager(private val context: Context) {
         }
     }
 
-    fun bufferProfile(): BufferProfile =
-        PROFILES[_networkClass.value] ?: PROFILES.getValue(NetworkClass.FAST)
+    fun bufferProfile(): BufferProfile {
+        val base = PROFILES[_networkClass.value] ?: PROFILES.getValue(NetworkClass.FAST)
+        // P-039: learned buffer — each level adds 2 s of start
+        // buffer and 4 s of rebuffer buffer (max 2 levels).
+        if (bufferLevel == 0) return base
+        return base.copy(
+            minBufferMs = base.minBufferMs + bufferLevel * 2_000,
+            maxBufferMs = base.maxBufferMs + bufferLevel * 2_000,
+            forPlaybackAfterRebufferMs =
+                base.forPlaybackAfterRebufferMs + bufferLevel * 4_000
+        )
+    }
+
+    // --- P-039 learned buffer + P-040 stutter detector --------------
+
+    /** Learned buffer level (0..2): +2 s start / +4 s resume each. */
+    var bufferLevel: Int = 0
+        private set
+
+    private val rebufferTimes = ArrayDeque<Long>()
+    private var lastSeekMs: Long = 0L
+    private var cleanPlays: Int = 0
+
+    /** A seek just happened — rebuffers in the next 4 s are the
+     *  seek's own refill, not stutter. */
+    fun noteSeek() {
+        lastSeekMs = System.currentTimeMillis()
+    }
+
+    /**
+     * P-040: call on every rebuffer (a BUFFERING stretch while
+     * playing). 3 rebuffers in 120 s — ignoring the 4 s after a
+     * seek — means the buffer is too small: grow it one level
+     * (max 2) for the NEXT playback and return true. Otherwise
+     * returns false (no change).
+     */
+    fun recordRebuffer(): Boolean {
+        val now = System.currentTimeMillis()
+        if (now - lastSeekMs < SEEK_IGNORE_MS) return false
+        rebufferTimes.addLast(now)
+        while (rebufferTimes.isNotEmpty() &&
+            now - rebufferTimes.first() > STUTTER_WINDOW_MS
+        ) {
+            rebufferTimes.removeFirst()
+        }
+        if (rebufferTimes.size >= STUTTER_COUNT && bufferLevel < MAX_BUFFER_LEVEL) {
+            bufferLevel++
+            rebufferTimes.clear()
+            return true
+        }
+        return false
+    }
+
+    /**
+     * P-039: call when a playback session ends. A clean session
+     * (≥ 120 s, no rebuffer) counts toward shrinking the learned
+     * buffer: 5 clean plays shrink one level. A session with a
+     * rebuffer resets the clean streak.
+     */
+    fun recordPlaySession(playedSeconds: Long, hadRebuffer: Boolean) {
+        if (hadRebuffer) {
+            cleanPlays = 0
+            return
+        }
+        if (playedSeconds >= CLEAN_PLAY_SECONDS) {
+            cleanPlays++
+            if (cleanPlays >= CLEAN_PLAYS_TO_SHRINK && bufferLevel > 0) {
+                bufferLevel--
+                cleanPlays = 0
+            }
+        }
+    }
+
+    // --- P-047 bandwidth-estimate persistence ------------------------
+
+    /** Persist the measured bandwidth estimate (throttled: at most
+     *  once per 5 s — the controller calls this from its ticker). */
+    fun persistBandwidthEstimate(bps: Long) {
+        if (bps <= 0) return
+        val now = System.currentTimeMillis()
+        if (now - lastBandwidthPersistMs < BANDWIDTH_PERSIST_INTERVAL_MS) return
+        lastBandwidthPersistMs = now
+        try {
+            Prefs.abrEstimateBps = bps
+            Prefs.abrEstimateAtMs = now
+        } catch (_: Exception) {
+        }
+    }
+
+    /** Last persisted estimate, when fresh (< 1 h) — a cold start
+     *  reuses it instead of starting blind. 0 = none / stale. */
+    fun lastBandwidthEstimateBps(): Long {
+        return try {
+            val at = Prefs.abrEstimateAtMs
+            if (at == 0L ||
+                System.currentTimeMillis() - at > BANDWIDTH_ESTIMATE_TTL_MS
+            ) {
+                0L
+            } else {
+                Prefs.abrEstimateBps
+            }
+        } catch (_: Exception) {
+            0L
+        }
+    }
+
+    private var lastBandwidthPersistMs: Long = 0L
 
     // NOTE (plan §34): the silent-retry budget, the backoff and the
     // switch-once rule used to live here (noteSilentRetry /

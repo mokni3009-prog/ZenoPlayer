@@ -35,6 +35,16 @@ data class LibraryItemEntity(
     /** Per-entry HTTP headers as a JSON object string (v1.0.2, P3:
      *  User-Agent / Referer / … from the playlist) — never a URL. */
     val headersJson: String? = null,
+    /**
+     * P-054 — generational import stamp: every row written by one
+     * import carries the same stamp (ms). After a successful load
+     * the previous generation (`syncStamp != stamp`) is deleted in
+     * the same transaction — a failed import leaves the old
+     * generation visible, never a half-loaded library.
+     */
+    val syncStamp: Long = 0L,
+    /** Declared manifest type from KODIPROP (P-049: `hls` / `mpd`). */
+    val manifestType: String? = null,
     val updatedAt: Long = System.currentTimeMillis()
 )
 
@@ -54,6 +64,12 @@ data class PlaylistSourceEntity(
     val filmCount: Int = 0,
     val seriesCount: Int = 0,
     val epgProgramCount: Int = 0,
+    /** P-067 — conditional reimport (ETag / Last-Modified): the
+     *  values the server sent with the last successful import.
+     *  Sent back as If-None-Match / If-Modified-Since; a 304 ends
+     *  the import as "unchanged" with no parse, no write, no wipe. */
+    val etag: String? = null,
+    val lastModified: String? = null,
     val updatedAt: Long = System.currentTimeMillis()
 )
 
@@ -82,6 +98,46 @@ data class EpgProgramEntity(
     val title: String,
     val startMs: Long,
     val stopMs: Long
+)
+
+/**
+ * P-055 — stable-key aliases (MUXLUME `key_aliases`): when a channel's
+ * URL or group changes but its `tvg-id` stays the same, the alias maps
+ * the (source, tvg-id) to the ORIGINAL stable key, so favorites and
+ * resume positions follow the channel instead of dying with the old URL.
+ */
+@Entity(
+    tableName = "key_aliases",
+    primaryKeys = ["sourceId", "tvgId"]
+)
+data class KeyAliasEntity(
+    val sourceId: String,
+    val tvgId: String,
+    val stableKey: String
+)
+
+/** P-085 — search history (query text only — never a URL or result). */
+@Entity(tableName = "search_history")
+data class SearchHistoryEntity(
+    @PrimaryKey val query: String,
+    val lastUsedMs: Long = System.currentTimeMillis()
+)
+
+/**
+ * P-083 — offline downloads: one row per downloaded item (state
+ * machine QUEUED / DOWNLOADING / PAUSED / DONE / FAILED). The file
+ * itself lives under the app's downloads folder (see DownloadManager).
+ */
+@Entity(tableName = "downloads")
+data class DownloadEntity(
+    @PrimaryKey val id: String,
+    val itemId: String?,
+    val url: String,
+    val filePath: String?,
+    val bytesTotal: Long = 0L,
+    val bytesDone: Long = 0L,
+    val state: String = "QUEUED",
+    val updatedAt: Long = System.currentTimeMillis()
 )
 
 @Dao
@@ -246,6 +302,88 @@ interface LibraryDao {
 
     @Query("DELETE FROM watch_history")
     suspend fun clearHistory()
+
+    // --- P-054 generational load -----------------------------------
+    /** Delete the previous generation of one source's items. */
+    @Query("DELETE FROM library_items WHERE sourceId = :sourceId AND syncStamp != :stamp")
+    suspend fun deleteStaleBySource(sourceId: String, stamp: Long)
+
+    // --- P-055 key aliases ------------------------------------------
+    @Query("SELECT * FROM key_aliases WHERE sourceId = :sourceId")
+    suspend fun aliasesBySource(sourceId: String): List<KeyAliasEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertAliases(aliases: List<KeyAliasEntity>)
+
+    /** P-055: record a NEW alias only when none exists — an alias
+     *  always points at the ORIGINAL stable key, never at a
+     *  reimport's new URL. */
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
+    suspend fun insertAliasesIgnore(aliases: List<KeyAliasEntity>)
+
+    @Query("DELETE FROM key_aliases WHERE sourceId = :sourceId")
+    suspend fun deleteAliasesBySource(sourceId: String)
+
+    // --- P-067 conditional reimport ----------------------------------
+    @Query("UPDATE playlist_sources SET etag = :etag, lastModified = :lastModified WHERE id = :id")
+    suspend fun setSourceEtag(id: String, etag: String?, lastModified: String?)
+
+    // --- P-056 addedAt preservation ----------------------------------
+    /** (id, updatedAt) of every row of one source — the reimport
+     *  keeps the ORIGINAL added time instead of refreshing it. */
+    @Query("SELECT id, updatedAt FROM library_items WHERE sourceId = :sourceId")
+    suspend fun idAndUpdatedAtBySource(sourceId: String): List<IdTimeRow>
+
+    // --- P-081 alternate-source failover ------------------------------
+    /** Every stored item with this exact URL (other sources first). */
+    @Query("SELECT * FROM library_items WHERE uri = :url ORDER BY sourceId")
+    suspend fun itemsByUrl(url: String): List<LibraryItemEntity>
+
+    // --- P-080 duplicate-channel merge --------------------------------
+    /** (title, group) pairs with more than one channel row. */
+    @Query(
+        "SELECT lower(title) AS titleKey, category AS category, " +
+            "COUNT(*) AS n FROM library_items " +
+            "WHERE sourceId = :sourceId AND kind = 'CHANNEL' " +
+            "GROUP BY titleKey, category HAVING n > 1"
+    )
+    suspend fun duplicateChannelKeys(sourceId: String): List<DuplicateKeyRow>
+
+    @Query(
+        "SELECT * FROM library_items WHERE sourceId = :sourceId " +
+            "AND kind = 'CHANNEL' AND lower(title) = :titleKey " +
+            "AND category IS :category"
+    )
+    suspend fun channelDuplicates(
+        sourceId: String, titleKey: String, category: String?
+    ): List<LibraryItemEntity>
+
+    @Query("DELETE FROM library_items WHERE id IN (:ids)")
+    suspend fun deleteItemsByIds(ids: List<String>)
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertSearchHistory(entry: SearchHistoryEntity)
+
+    @Query("SELECT * FROM search_history ORDER BY lastUsedMs DESC LIMIT 20")
+    suspend fun recentSearches(): List<SearchHistoryEntity>
+
+    @Query("DELETE FROM search_history")
+    suspend fun clearSearchHistory()
+
+    @Query("DELETE FROM search_history WHERE query NOT IN (SELECT query FROM search_history ORDER BY lastUsedMs DESC LIMIT 50)")
+    suspend fun pruneSearchHistory()
+
+    // --- P-083 downloads ------------------------------------------------
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertDownload(download: DownloadEntity)
+
+    @Query("SELECT * FROM downloads WHERE id = :id LIMIT 1")
+    suspend fun downloadById(id: String): DownloadEntity?
+
+    @Query("SELECT * FROM downloads ORDER BY updatedAt DESC")
+    suspend fun allDownloads(): List<DownloadEntity>
+
+    @Query("DELETE FROM downloads WHERE id = :id")
+    suspend fun deleteDownload(id: String)
 }
 
 /** P2: user state of one library row (favorites / resume /
@@ -258,12 +396,27 @@ data class UserStateRow(
     val watched: Boolean
 )
 
+/** P-056: (id, updatedAt) row for addedAt preservation. */
+data class IdTimeRow(
+    val id: String,
+    val updatedAt: Long
+)
+
+/** P-080: one (title, group) key with more than one channel row. */
+data class DuplicateKeyRow(
+    val titleKey: String,
+    val category: String?,
+    val n: Int
+)
+
 @Database(
     entities = [
         LibraryItemEntity::class, PlaylistSourceEntity::class,
-        WatchHistoryEntity::class, EpgProgramEntity::class
+        WatchHistoryEntity::class, EpgProgramEntity::class,
+        KeyAliasEntity::class, SearchHistoryEntity::class,
+        DownloadEntity::class
     ],
-    version = 3,
+    version = 4,
     // P6 (OwnTV + Easy Xtream): the schema is EXPORTED (generated
     // into app/schemas at build time) and every version bump gets
     // a real Migration. fallbackToDestructiveMigration() is gone
@@ -290,13 +443,74 @@ abstract class AppDatabase : RoomDatabase() {
             }
         }
 
+        /**
+         * v1.0.2 (P-015/P-054/P-055/P-061/P-067/P-083/P-085):
+         * v3 → v4. New columns (syncStamp + manifestType on items,
+         * etag + lastModified on sources) and three new tables
+         * (key_aliases, search_history, downloads). P-061: the
+         * migration cleans orphan rows INSIDE itself, before any
+         * new constraint exists — items / EPG / history whose
+         * source (or item) is gone are deleted, never left behind.
+         * No data is wiped: every ALTER only adds a nullable (or
+         * defaulted) column, and the new tables start empty.
+         */
+        val MIGRATION_3_4 = object : androidx.room.migration.Migration(3, 4) {
+            override fun migrate(db: androidx.sqlite.db.SupportSQLiteDatabase) {
+                // P-061: clean orphans first (oldest rows kept by
+                // construction — DELETE only removes rows with no
+                // parent at all).
+                db.execSQL(
+                    "DELETE FROM library_items WHERE sourceId IS NOT NULL " +
+                        "AND sourceId NOT IN (SELECT id FROM playlist_sources)"
+                )
+                db.execSQL(
+                    "DELETE FROM epg_programs WHERE sourceId NOT IN " +
+                        "(SELECT id FROM playlist_sources)"
+                )
+                db.execSQL(
+                    "DELETE FROM watch_history WHERE itemId NOT IN " +
+                        "(SELECT id FROM library_items)"
+                )
+                db.execSQL(
+                    "ALTER TABLE library_items ADD COLUMN sync_stamp INTEGER NOT NULL DEFAULT 0"
+                )
+                db.execSQL(
+                    "ALTER TABLE library_items ADD COLUMN manifest_type TEXT"
+                )
+                db.execSQL("ALTER TABLE playlist_sources ADD COLUMN etag TEXT")
+                db.execSQL(
+                    "ALTER TABLE playlist_sources ADD COLUMN last_modified TEXT"
+                )
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS key_aliases (" +
+                        "sourceId TEXT NOT NULL, tvgId TEXT NOT NULL, " +
+                        "stableKey TEXT NOT NULL, " +
+                        "PRIMARY KEY(sourceId, tvgId))"
+                )
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS search_history (" +
+                        "query TEXT NOT NULL PRIMARY KEY, " +
+                        "lastUsedMs INTEGER NOT NULL DEFAULT 0)"
+                )
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS downloads (" +
+                        "id TEXT NOT NULL PRIMARY KEY, itemId TEXT, " +
+                        "url TEXT NOT NULL, filePath TEXT, " +
+                        "bytesTotal INTEGER NOT NULL DEFAULT 0, " +
+                        "bytesDone INTEGER NOT NULL DEFAULT 0, " +
+                        "state TEXT NOT NULL DEFAULT 'QUEUED', " +
+                        "updatedAt INTEGER NOT NULL DEFAULT 0)"
+                )
+            }
+        }
+
         fun get(context: android.content.Context): AppDatabase {
             return INSTANCE ?: synchronized(this) {
                 INSTANCE ?: androidx.room.Room.databaseBuilder(
                     context.applicationContext,
                     AppDatabase::class.java,
                     "zeno-player.db"
-                ).addMigrations(MIGRATION_2_3).build().also { INSTANCE = it }
+                ).addMigrations(MIGRATION_2_3, MIGRATION_3_4).build().also { INSTANCE = it }
             }
         }
     }

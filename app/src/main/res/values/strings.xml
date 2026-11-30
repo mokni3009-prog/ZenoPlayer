@@ -288,6 +288,13 @@
     <string name="import_loading">Chargement… %1$d / %2$d</string>
     <string name="import_epg_loading">Chargement de l’EPG… %1$d programme(s)</string>
     <string name="import_done">Chargé : %1$d chaîne(s) · %2$d film(s) · %3$d série(s)\nEPG : %4$d programme(s)</string>
+    <!-- v1.0.2 (P-037/P-044/P-070/P-088): cooldown, still-watching, sleep timer. -->
+    <string name="error_cooldown">Chaîne en pause (%1$d min) — réessayez plus tard</string>
+    <string name="still_watching">3 épisodes d\u2019affilée — vous regardez toujours ?</string>
+    <string name="sleep_timer_done">Minuteur écoulé — lecture en pause</string>
+    <!-- v1.0.2 (P-067/P-069): 304 = unchanged; download byte progress. -->
+    <string name="import_unchanged">Liste inchangée — rien à mettre à jour</string>
+    <string name="import_downloading">Téléchargement… %1$d Ko</string>
     <string name="import_mismatch">Attention : compteurs différents — %1$d découvert(s), %2$d chargé(s)</string>
     <string name="import_malformed">%1$d ligne(s) sans URL ignorée(s)</string>
     <string name="import_failed">Échec de l\'import : %1$s</string>

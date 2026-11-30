@@ -24,6 +24,7 @@ import androidx.media3.exoplayer.LoadControl
 import androidx.media3.exoplayer.analytics.AnalyticsListener
 import androidx.media3.exoplayer.dash.DashMediaSource
 import androidx.media3.exoplayer.hls.HlsMediaSource
+import androidx.media3.exoplayer.rtsp.RtspMediaSource
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.exoplayer.source.LoadEventInfo
 import androidx.media3.exoplayer.source.MediaLoadData
@@ -46,7 +47,9 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import com.zenoplayer.app.DnsConfig
+import com.zenoplayer.app.Prefs
 import com.zenoplayer.app.VlcUserAgent
+import com.zenoplayer.app.sources.ContentSniffer
 import com.zenoplayer.app.sources.HttpRateLimit
 import com.zenoplayer.app.sources.ResponseDeadline
 import java.io.File
@@ -116,6 +119,10 @@ class ExoEngine(private val context: Context) : IPlayerEngine {
      */
     private var decoderRetryCount = 0
     private val decoderLadderMs = longArrayOf(500L, 1_500L, 3_000L)
+    /** P-046: the software-first flag of the current prepare —
+     * carried into the decoder-ladder re-prepare (the retry runs
+     * from the error listener, outside prepare()'s scope). */
+    private var currentSoftwareFirst = false
     /**
      * P-06 (Easy Xtream T-14/T-15): rebuffers after the first READY.
      * At 3, Auto quality drops to the lowest variant at once.
@@ -141,6 +148,20 @@ class ExoEngine(private val context: Context) : IPlayerEngine {
     /** P-05: true once the first video frame rendered. */
     private var firstFrameSeen = false
     private var noVideoJob: Job? = null
+    /**
+     * P-043 — VOD quality watchdog (applies directly in Player):
+     * dropped frames ≥ 150 in 20 s → a lighter variant; a height
+     * ≤ 576 twice → a higher variant; at most 2 switches per item.
+     * Live is excluded (a live ladder has no "higher variant" to
+     * step to — the ABR downshift already handles it).
+     */
+    private var droppedFramesWindow = 0
+    private var droppedWindowStartMs: Long = 0L
+    private var qualitySwitchCount = 0
+    private var lowHeightStreak = 0
+    private var qualityDowngraded = false
+    /** P-078: frame-rate matching (Surface.setFrameRate, API 31+). */
+    private val frameRateMatcher = FrameRateMatcher()
 
     // Disk cache for timeshift / re-watch (technique 16).
     // G2 FIX (v1.0.2): the old code created a NEW SimpleCache on the
@@ -169,13 +190,18 @@ class ExoEngine(private val context: Context) : IPlayerEngine {
         cache = null
     }
 
-    private fun loadControl(): LoadControl {
+    private fun loadControl(isLive: Boolean = false): LoadControl {
         // Buffer profiles per network (techniques 9-10) — H3: the
         // profile is now WIRED (setBufferProfile, called by the
         // controller from StabilityManager.bufferProfile()) instead
         // of dead code. Values in ms.
         val p = bufferProfile
-        return DefaultLoadControl.Builder()
+        // P-039: byte cap = max(planned, 12% of the heap, ≤ 64 MB).
+        // Planned = the profile's max buffer at ~1.6 Mbps.
+        val plannedBytes = (p.maxBufferMs / 1000L * 200_000L).toInt()
+        val heapCap = (Runtime.getRuntime().maxMemory() * 0.12).toInt()
+        val byteCap = minOf(maxOf(plannedBytes, heapCap), 64 * 1024 * 1024)
+        val builder = DefaultLoadControl.Builder()
             .setBufferDurationsMs(
                 /* minBufferMs */ p.minBufferMs,
                 /* maxBufferMs */ p.maxBufferMs,
@@ -183,8 +209,11 @@ class ExoEngine(private val context: Context) : IPlayerEngine {
                 /* bufferForPlaybackAfterRebufferMs */ p.forPlaybackAfterRebufferMs
             )
             .setPrioritizeTimeOverSizeThresholds(true)
-            .setTargetBufferBytes(C.LENGTH_UNSET)
-            .build()
+            .setTargetBufferBytes(byteCap)
+        // P-076: 60 s back-buffer for live — the timeshift window
+        // (pause keeps the buffer; goLive() seeks to the edge).
+        if (isLive) builder.setBackBuffer(60_000, true)
+        return builder.build()
     }
 
     override fun setBufferProfile(profile: StabilityManager.BufferProfile) {
@@ -194,7 +223,11 @@ class ExoEngine(private val context: Context) : IPlayerEngine {
     private fun buildPlayer(
         headers: Map<String, String>,
         useCache: Boolean,
-        isLive: Boolean
+        isLive: Boolean,
+        /** P-046: software-first rebuild (the coordinator's
+         *  decoder-error retry) — the final ladder rebuild runs
+         *  with the decoder fallback enabled. */
+        enableDecoderFallback: Boolean = false
     ): Pair<ExoPlayer, DataSource.Factory> {
         // HTTP through OkHttp (plan 12-ج + 12-ب): the selected DNS
         // (DNS-over-HTTPS to Cloudflare/Google — NEVER the network
@@ -245,10 +278,33 @@ class ExoEngine(private val context: Context) : IPlayerEngine {
                     first
                 }
             }
-            // P-11: player timeouts 8 s connect / 12 s read (Easy
-            // Xtream); live gets a direct 5 s connect (OwnTV).
-            .connectTimeout(if (isLive) 5 else 8, TimeUnit.SECONDS)
-            .readTimeout(12, TimeUnit.SECONDS)
+            // P-021: alternate-UA retry on 401/403 — ONCE per
+            // request, with the browser UA. Some providers refuse
+            // the VLC UA on the manifest but accept a browser UA;
+            // the retry happens here, inside the engine, before
+            // the coordinator ever sees the error. A request that
+            // already carries the fallback UA is never retried.
+            .addInterceptor { chain ->
+                val request = chain.request()
+                val first = chain.proceed(request)
+                if ((first.code == 401 || first.code == 403) &&
+                    request.header("User-Agent") != VlcUserAgent.FALLBACK_BROWSER_UA
+                ) {
+                    first.close()
+                    val retry = request.newBuilder()
+                        .header("User-Agent", VlcUserAgent.FALLBACK_BROWSER_UA)
+                        .build()
+                    chain.proceed(retry)
+                } else {
+                    first
+                }
+            }
+            // P-11: player timeouts (P-036, protocol-dependent):
+            // 5.5 s connect / 7.5 s read before any track exists.
+            // RTSP gets its own 8 s socket timeout (P-048) on the
+            // RtspMediaSource factory, not here.
+            .connectTimeout(5_500, TimeUnit.MILLISECONDS)
+            .readTimeout(7_500, TimeUnit.MILLISECONDS)
             .followRedirects(true)
             .build()
         val httpFactory = OkHttpDataSource.Factory(okHttpClient)
@@ -274,7 +330,7 @@ class ExoEngine(private val context: Context) : IPlayerEngine {
         // an audio processor in the renderers factory — the same
         // approach as Zeno Play v1.0.14. The factory is built by ONE
         // shared helper so every rebuild path keeps the gain stage.
-        val renderersFactory = object : DefaultRenderersFactory(context) {
+        val renderersFactory = (object : DefaultRenderersFactory(context) {
             override fun buildAudioSink(
                 context: Context,
                 enableFloatOutput: Boolean,
@@ -286,10 +342,10 @@ class ExoEngine(private val context: Context) : IPlayerEngine {
                     .setAudioProcessors(arrayOf<AudioProcessor>(gainProcessor))
                     .build()
             }
-        }
+        }).setEnableDecoderFallback(enableDecoderFallback)
         return ExoPlayer.Builder(context, renderersFactory)
             .setTrackSelector(trackSelector)
-            .setLoadControl(loadControl())
+            .setLoadControl(loadControl(isLive))
             .setBandwidthMeter(bandwidthMeter)
             .setMediaSourceFactory(mediaSourceFactory)
             .build()
@@ -298,6 +354,8 @@ class ExoEngine(private val context: Context) : IPlayerEngine {
                 // P-12: count the bytes actually loaded (manifests +
                 // segments) for the slow-connection diagnosis.
                 addAnalyticsListener(bytesListener)
+                // P-043: VOD quality watchdog (dropped frames).
+                addAnalyticsListener(qualityWatchdogListener)
             } to dataSourceFactory
     }
 
@@ -311,6 +369,68 @@ class ExoEngine(private val context: Context) : IPlayerEngine {
             if (!released) bytesLoadedTotal += loadEventInfo.bytesLoaded
         }
     }
+
+    /**
+     * P-043 — VOD quality watchdog: dropped frames ≥ 150 in 20 s
+     * → a lighter variant (the ABR cap drops to 1.5 Mbps); a
+     * height ≤ 576 twice → the downgrade is lifted. At most 2
+     * switches per item; live is excluded (its ABR downshift
+     * already handles it). A switch only re-tunes the running
+     * engine — it never re-prepares or switches engines
+     * (coordinator rule 8).
+     */
+    private val qualityWatchdogListener = object : AnalyticsListener {
+        override fun onDroppedVideoFrames(
+            eventTime: AnalyticsListener.EventTime,
+            droppedFrames: Int,
+            elapsedMs: Long
+        ) {
+            if (released) return
+            val src = currentSource ?: return
+            if (src.isLive) return
+            val now = System.currentTimeMillis()
+            if (droppedWindowStartMs == 0L ||
+                now - droppedWindowStartMs > 20_000L
+            ) {
+                droppedWindowStartMs = now
+                droppedFramesWindow = 0
+            }
+            droppedFramesWindow += droppedFrames
+            if (droppedFramesWindow >= 150 && qualitySwitchCount < 2 &&
+                !qualityDowngraded
+            ) {
+                qualityDowngraded = true
+                qualitySwitchCount++
+                applyQualityPolicy()
+            }
+        }
+    }
+
+    /** P-043: a frame height ≤ 576 twice lifts the downgrade. */
+    private fun noteVideoHeight(height: Int) {
+        if (released) return
+        val src = currentSource ?: return
+        if (src.isLive || !qualityDowngraded || qualitySwitchCount >= 2) return
+        if (height in 1..576) {
+            lowHeightStreak++
+            if (lowHeightStreak >= 2) {
+                qualityDowngraded = false
+                qualitySwitchCount++
+                lowHeightStreak = 0
+                applyQualityPolicy()
+            }
+        } else {
+            lowHeightStreak = 0
+        }
+    }
+
+    /** P-036: first-frame / no-video timeout — 9.5 s HTTP, 12 s RTSP. */
+    private fun noVideoTimeoutMs(): Long =
+        if (currentSource?.uri?.startsWith("rtsp", ignoreCase = true) == true) {
+            12_000L
+        } else {
+            9_500L
+        }
 
     /** 16-bit PCM gain processor: multiplies samples, clamps to int16. */
     private class GainAudioProcessor : BaseAudioProcessor() {
@@ -370,18 +490,21 @@ class ExoEngine(private val context: Context) : IPlayerEngine {
                 hasReachedReady = true
                 computeAbrCaps()
                 applyQualityPolicy()
-                // P-05: 8 s after READY, audio playing with a video
-                // track but no frame rendered = dead picture
-                // pipeline → hand over to the other engine.
+                // P-05: 9.5 s after READY (12 s for RTSP, P-036),
+                // audio playing with a video track but no frame
+                // rendered = dead picture pipeline → hand over to
+                // the other engine.
                 noVideoJob?.cancel()
                 noVideoJob = scope.launch {
-                    delay(8_000)
+                    delay(noVideoTimeoutMs())
                     if (!released && player?.isPlaying == true &&
                         hasVideoTrack() && !firstFrameSeen
                     ) {
                         _events.tryEmit(EngineEvent.NoVideo)
                     }
                 }
+                // P-078: frame-rate matching on the video format.
+                applyFrameRate()
                 publishTracks()
             }
             if (state == Player.STATE_BUFFERING && hasReachedReady) {
@@ -434,7 +557,8 @@ class ExoEngine(private val context: Context) : IPlayerEngine {
                     if (!released && currentSource != null) {
                         prepare(
                             currentSource!!, currentStartPositionMs,
-                            forceHls = false, isDecoderRetry = true
+                            forceHls = false, isDecoderRetry = true,
+                            softwareFirst = currentSoftwareFirst, sniffed = true
                         )
                     }
                 }
@@ -446,8 +570,13 @@ class ExoEngine(private val context: Context) : IPlayerEngine {
             // MIME was unknown (null) and the URL looks like IPTV,
             // re-prepare ONCE with HLS forced. A second failure
             // reaches the user (no loop — the flag is already set).
+            // P-017: the same retry on PARSING_CONTAINER_UNSUPPORTED
+            // (a TS/HLS stream misread as progressive) — the two
+            // codes share the one-shot flag, so still at most one
+            // forced-HLS re-prepare per item.
             if (!pendingHlsFallback &&
-                error.errorCode == PlaybackException.ERROR_CODE_IO_UNSPECIFIED &&
+                (error.errorCode == PlaybackException.ERROR_CODE_IO_UNSPECIFIED ||
+                    error.errorCode == PlaybackException.ERROR_CODE_PARSING_CONTAINER_UNSUPPORTED) &&
                 source != null &&
                 StreamMime.getStreamMimeType(source.uri) == null &&
                 StreamMime.looksLikeIptv(source.uri)
@@ -463,7 +592,11 @@ class ExoEngine(private val context: Context) : IPlayerEngine {
             _state.value = EngineState.Error(cls, error.message ?: "ExoPlayer error")
             _events.tryEmit(
                 EngineEvent.Error(
-                    cls, error.message ?: "ExoPlayer error", diagnosis
+                    cls, error.message ?: "ExoPlayer error", diagnosis,
+                    // P-028/P-050: the HTTP code rides to the
+                    // coordinator (458/429/509 = account-busy,
+                    // 401/403 = auth, 404 = not found).
+                    httpCode = httpResponseCode(error)
                 )
             )
         }
@@ -475,8 +608,22 @@ class ExoEngine(private val context: Context) : IPlayerEngine {
 
         override fun onVideoSizeChanged(size: androidx.media3.common.VideoSize) {
             if (released) return
+            noteVideoHeight(size.height)
+            applyFrameRate()
             _events.tryEmit(EngineEvent.VideoSize(size.width, size.height))
         }
+    }
+
+    /** P-078: frame-rate matching — the video track's fps drives
+     *  the Surface refresh rate (debounced 1200 ms, API 31+). */
+    private fun applyFrameRate() {
+        if (released) return
+        val fps = try {
+            player?.videoFormat?.frameRate ?: 0f
+        } catch (_: Exception) {
+            0f
+        }
+        frameRateMatcher.apply(surfaceView, fps)
     }
 
     private fun classify(e: PlaybackException): PlaybackError {
@@ -555,8 +702,8 @@ class ExoEngine(private val context: Context) : IPlayerEngine {
         lastSubtitleTracks = subs
     }
 
-    override fun prepare(source: PlaySource, startPositionMs: Long) {
-        prepare(source, startPositionMs, forceHls = false)
+    override fun prepare(source: PlaySource, startPositionMs: Long, softwareFirst: Boolean) {
+        prepare(source, startPositionMs, forceHls = false, softwareFirst = softwareFirst)
     }
 
     /** [forceHls] is the P2 retry: MIME forced to HLS, once. */
@@ -564,7 +711,9 @@ class ExoEngine(private val context: Context) : IPlayerEngine {
         source: PlaySource,
         startPositionMs: Long,
         forceHls: Boolean,
-        isDecoderRetry: Boolean = false
+        isDecoderRetry: Boolean = false,
+        softwareFirst: Boolean = false,
+        sniffed: Boolean = false
     ) {
         // P5: never (re)build on a released engine — release()
         // cancels the coroutine scope, so a re-prepare here would
@@ -575,6 +724,7 @@ class ExoEngine(private val context: Context) : IPlayerEngine {
         _state.value = EngineState.Preparing
         currentSource = source
         currentStartPositionMs = startPositionMs
+        currentSoftwareFirst = softwareFirst
         if (!forceHls) pendingHlsFallback = false
         // Fresh prepare (not a decoder-ladder rebuild): the P-04 /
         // P-06 / P-12 per-item counters restart here.
@@ -598,6 +748,28 @@ class ExoEngine(private val context: Context) : IPlayerEngine {
         // unknown stays null (never forced) — P2 covers that case.
         val mime = source.mimeType
             ?: StreamMime.getStreamMimeType(source.uri, forceHls = forceHls)
+        // P-020: content sniff for ambiguous links ONLY — the MIME
+        // is unknown and the URL is http(s). First 16 KB +
+        // Content-Type, cached by URL (ContentSniffer); clear links
+        // (a known extension) never reach this branch — their MIME
+        // is known. On a sniff failure the prepare continues
+        // untyped (the P2 one-shot HLS retry covers it).
+        if (mime == null && !sniffed &&
+            (source.uri.startsWith("http://", ignoreCase = true) ||
+                source.uri.startsWith("https://", ignoreCase = true))
+        ) {
+            scope.launch {
+                val sniffedMime = ContentSniffer.sniff(source.uri, source.headers)
+                if (!released && currentSource == source) {
+                    prepare(
+                        source.copy(mimeType = sniffedMime), startPositionMs,
+                        forceHls = forceHls, isDecoderRetry = isDecoderRetry,
+                        softwareFirst = softwareFirst, sniffed = true
+                    )
+                }
+            }
+            return
+        }
         val builder = MediaItem.Builder()
             .setUri(Uri.parse(source.uri))
             .setMediaId(source.id)
@@ -645,7 +817,10 @@ class ExoEngine(private val context: Context) : IPlayerEngine {
         // C-6: cache progressive VOD only — never live/HLS/DASH.
         val useCache = !source.isLive &&
             !StreamMime.isHlsMime(mime) && !StreamMime.isDashMime(mime)
-        val (p, dataSourceFactory) = buildPlayer(source.headers, useCache, source.isLive)
+        val (p, dataSourceFactory) = buildPlayer(
+            source.headers, useCache, source.isLive,
+            enableDecoderFallback = softwareFirst
+        )
         player = p
         surfaceView?.let { p.setVideoSurfaceView(it) }
         // C-5: build the HLS / DASH source EXPLICITLY (not via the
@@ -658,6 +833,17 @@ class ExoEngine(private val context: Context) : IPlayerEngine {
                     HlsMediaSource.Factory(dataSourceFactory).createMediaSource(item)
                 StreamMime.isDashMime(mime) ->
                     DashMediaSource.Factory(dataSourceFactory).createMediaSource(item)
+                source.uri.startsWith("rtsp", ignoreCase = true) ->
+                    // P-048: explicit RTSP source with an 8 s socket
+                    // timeout (the default factory gives RTSP none).
+                    RtspMediaSource.Factory()
+                        .setTimeoutMs(8_000)
+                        .setUserAgent(
+                            source.headers.entries.firstOrNull {
+                                it.key.equals("User-Agent", ignoreCase = true)
+                            }?.value ?: VlcUserAgent.value
+                        )
+                        .createMediaSource(item)
                 else ->
                     DefaultMediaSourceFactory(dataSourceFactory).createMediaSource(item)
             }
@@ -670,7 +856,9 @@ class ExoEngine(private val context: Context) : IPlayerEngine {
         // Apply the pending speed/volume (set before prepare).
         p.setPlaybackSpeed(pendingSpeed)
         p.volume = pendingVolume.coerceIn(0f, 1f)
-        gainProcessor.gain = if (pendingVolume > 1f) pendingVolume else 1f
+        // P-070: gain only when Volume Boost is on (see setVolume).
+        gainProcessor.gain =
+            if (pendingVolume > 1f && Prefs.volumeBoost) pendingVolume else 1f
         applyQualityPolicy()
         startPositionLoop()
     }
@@ -680,7 +868,9 @@ class ExoEngine(private val context: Context) : IPlayerEngine {
         // (bandwidth × 0.8, screen/FHD size) only ever lower them.
         val policyBr = if (policy.maxBitrate >= Int.MAX_VALUE.toLong()) Int.MAX_VALUE
             else policy.maxBitrate.toInt()
-        val maxBr = minOf(policyBr, abrMaxBitrate ?: Int.MAX_VALUE)
+        // P-043: the VOD quality watchdog's lighter variant.
+        val watchdogBr = if (qualityDowngraded) 1_500_000 else Int.MAX_VALUE
+        val maxBr = minOf(policyBr, abrMaxBitrate ?: Int.MAX_VALUE, watchdogBr)
         val maxW = minOf(policy.maxWidth, abrMaxWidth)
         val maxH = minOf(policy.maxHeight, abrMaxHeight)
         val params = trackSelector.buildUponParameters()
@@ -710,8 +900,12 @@ class ExoEngine(private val context: Context) : IPlayerEngine {
         } catch (_: Exception) {
             0L
         }
-        if (estimate > 0) {
-            val capped = (estimate * 0.8).toLong()
+        // P-047: a cold start reuses the persisted estimate when
+        // fresh (< 1 h) instead of starting blind.
+        val effectiveEstimate =
+            if (estimate > 0) estimate else persistedBandwidthEstimate()
+        if (effectiveEstimate > 0) {
+            val capped = (effectiveEstimate * 0.8).toLong()
                 .coerceIn(300_000L, Int.MAX_VALUE.toLong())
             abrMaxBitrate = capped.toInt()
             abrMaxWidth = screenW
@@ -720,6 +914,22 @@ class ExoEngine(private val context: Context) : IPlayerEngine {
             abrMaxBitrate = null
             abrMaxWidth = minOf(screenW, 1920)
             abrMaxHeight = minOf(screenH, 1080)
+        }
+    }
+
+    /** P-047: last persisted bandwidth estimate, 0 when none/stale. */
+    private fun persistedBandwidthEstimate(): Long {
+        return try {
+            val at = Prefs.abrEstimateAtMs
+            if (at == 0L ||
+                System.currentTimeMillis() - at > StabilityManager.BANDWIDTH_ESTIMATE_TTL_MS
+            ) {
+                0L
+            } else {
+                Prefs.abrEstimateBps
+            }
+        } catch (_: Exception) {
+            0L
         }
     }
 
@@ -826,9 +1036,11 @@ class ExoEngine(private val context: Context) : IPlayerEngine {
     override fun setVolume(volume: Float) {
         // 0..1: normal player volume. 1..2: device is already at max,
         // the extra gain comes from the audio processor (up to +100%).
+        // P-070: the gain stage applies ONLY when the Volume Boost
+        // setting is on — the controller caps at 1.0 otherwise.
         pendingVolume = volume
         player?.volume = volume.coerceIn(0f, 1f)
-        gainProcessor.gain = if (volume > 1f) volume else 1f
+        gainProcessor.gain = if (volume > 1f && Prefs.volumeBoost) volume else 1f
     }
 
     fun audioSessionId(): Int = player?.audioSessionId ?: 0
@@ -871,4 +1083,23 @@ class ExoEngine(private val context: Context) : IPlayerEngine {
     override fun durationMs(): Long = player?.duration?.takeIf { it > 0 } ?: 0L
     override fun bufferedMs(): Long = player?.bufferedPosition ?: 0L
     override fun isPlaying(): Boolean = player?.isPlaying == true
+
+    /** P-047: measured bandwidth estimate (bps), 0 when unknown. */
+    override fun bandwidthEstimateBps(): Long {
+        return try {
+            bandwidthMeter.bitrateEstimate
+        } catch (_: Exception) {
+            0L
+        }
+    }
+
+    /** P-076: back to the live edge after a timeshifted pause. */
+    override fun goLive() {
+        if (released) return
+        try {
+            player?.seekToDefaultPosition()
+            player?.play()
+        } catch (_: Exception) {
+        }
+    }
 }

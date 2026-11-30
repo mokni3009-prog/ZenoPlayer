@@ -17,6 +17,12 @@ object Prefs {
         prefs = context.applicationContext.getSharedPreferences(NAME, Context.MODE_PRIVATE)
     }
 
+    /** Raw string access for JSON maps (P-086 remote shortcuts). */
+    fun getRawString(key: String): String? = prefs.getString(key, null)
+    fun setRawString(key: String, value: String) {
+        prefs.edit().putString(key, value).apply()
+    }
+
     private fun bool(key: String, def: Boolean) = prefs.getBoolean(key, def)
     private fun setBool(key: String, v: Boolean) = prefs.edit().putBoolean(key, v).apply()
     private fun str(key: String, def: String) = prefs.getString(key, def) ?: def
@@ -147,6 +153,49 @@ object Prefs {
     var tmdbKey: String
         get() = prefs.getString("tmdb_key", "") ?: ""
         set(v) = prefs.edit().putString("tmdb_key", v).apply()
+
+    /** P-070: audio delay in ms (applied in VLC; ExoPlayer has no
+     *  public API for it — documented, not faked). */
+    var audioDelayMs: Long
+        get() = prefs.getLong("audio_delay_ms", 0L)
+        set(v) = prefs.edit().putLong("audio_delay_ms", v).apply()
+
+    /** P-070: extra Bluetooth audio delay in ms (added to the above). */
+    var bluetoothDelayMs: Long
+        get() = prefs.getLong("bluetooth_delay_ms", 0L)
+        set(v) = prefs.edit().putLong("bluetooth_delay_ms", v).apply()
+
+    /** P-070: show two subtitle tracks at once (needs a second
+     *  subtitle view — UI-blocked; the pref exists for the future). */
+    var dualSubtitles: Boolean
+        get() = bool("dual_subtitles", false)
+        set(v) = setBool("dual_subtitles", v)
+
+    /** P-070: subtitle sync offset in ms (VLC :sub-delay). */
+    var subtitleSyncMs: Long
+        get() = prefs.getLong("subtitle_sync_ms", 0L)
+        set(v) = prefs.edit().putLong("subtitle_sync_ms", v).apply()
+
+    /** P-047: last measured bandwidth estimate (bps) + when. A cold
+     *  start reuses it when fresh (< 1 h) instead of starting blind. */
+    var abrEstimateBps: Long
+        get() = prefs.getLong("abr_estimate_bps", 0L)
+        set(v) = prefs.edit().putLong("abr_estimate_bps", v).apply()
+
+    var abrEstimateAtMs: Long
+        get() = prefs.getLong("abr_estimate_at_ms", 0L)
+        set(v) = prefs.edit().putLong("abr_estimate_at_ms", v).apply()
+
+    /** P-060: the selected source id (repair helper falls back to
+     *  the first enabled source when the stored one is gone). */
+    var selectedSourceId: String?
+        get() = prefs.getString("selected_source_id", null)
+        set(v) = prefs.edit().putString("selected_source_id", v).apply()
+
+    /** P-074: last in-app update check (ms) — at most one per 24 h. */
+    var lastUpdateCheckMs: Long
+        get() = prefs.getLong("last_update_check_ms", 0L)
+        set(v) = prefs.edit().putLong("last_update_check_ms", v).apply()
 
     var traktToken: String
         get() = str("trakt_token", "")

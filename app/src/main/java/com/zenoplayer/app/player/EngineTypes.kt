@@ -35,7 +35,10 @@ data class PlaySource(
     val seriesId: String? = null,
     val season: Int? = null,
     val episodeIndex: Int = -1,
-    val isVertical: Boolean = false  // 9:16 — never force landscape
+    val isVertical: Boolean = false,  // 9:16 — never force landscape
+    /** Declared manifest type from KODIPROP (P-049: `hls` / `mpd`).
+     *  A routing hint for routeFor(), never a header. */
+    val manifestType: String? = null
 )
 
 data class Chapter(
@@ -88,7 +91,9 @@ sealed class EngineEvent {
     data class Error(
         val error: PlaybackError,
         val message: String,
-        val diagnosis: String? = null
+        val diagnosis: String? = null,
+        /** HTTP status when the engine knows it (P-028/P-050). */
+        val httpCode: Int? = null
     ) : EngineEvent()
     /**
      * P-05: audio plays but no video frame arrived within 8 s of
@@ -121,7 +126,34 @@ interface IPlayerEngine {
     val state: StateFlow<EngineState>
     val events: SharedFlow<EngineEvent>
 
-    fun prepare(source: PlaySource, startPositionMs: Long)
+    fun prepare(source: PlaySource, startPositionMs: Long) =
+        prepare(source, startPositionMs, false)
+
+    /** [softwareFirst] (P-046): rebuild the decoder with the
+     *  software fallback enabled (ExoPlayer only; VLC ignores it). */
+    fun prepare(source: PlaySource, startPositionMs: Long, softwareFirst: Boolean)
+
+    /** Audio delay in ms (P-070): VLC applies it; ExoPlayer has no
+     *  public API for it, so the default is a no-op — documented,
+     *  never faked. */
+    fun setAudioDelayMs(ms: Long) {}
+
+    /** Subtitle sync offset in ms (P-070): VLC applies it via
+     *  setSpuDelay; ExoPlayer has no public API — same rule. */
+    fun setSubtitleSyncMs(ms: Long) {}
+
+    /** Measured bandwidth estimate in bps (0 = unknown). The
+     *  controller persists it every ~5 s (P-047). */
+    fun bandwidthEstimateBps(): Long = 0L
+
+    /** P-076: pause a live stream keeping the 60 s back-buffer
+     *  (timeshift). Default = plain pause. */
+    fun pauseLive() {
+        pause()
+    }
+
+    /** P-076: return to the live edge after a timeshifted pause. */
+    fun goLive() {}
     fun play()
     fun pause()
     fun stop()

@@ -39,6 +39,7 @@ import com.zenoplayer.app.data.LibraryItemEntity
 import com.zenoplayer.app.data.MediaStoreRepository
 import com.zenoplayer.app.data.SourceImporter
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -79,6 +80,8 @@ class MainActivity : FullScreenActivity() {
      *  within a 2-second window; the second Back opens the exit
      *  confirmation. Back inside the app navigates normally. */
     private var lastBackPress = 0L
+    /** P-085: debounce job for recording search history. */
+    private var searchHistoryJob: kotlinx.coroutines.Job? = null
 
     private val posterAdapter = LibraryAdapter { item -> openItem(item) }
 
@@ -132,6 +135,26 @@ class MainActivity : FullScreenActivity() {
             override fun onTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {
                 query = s?.toString().orEmpty()
                 applyFilter()
+                // P-085: record the query (≥2 chars, debounced 1 s)
+                // in search history — the text only, never a URL.
+                searchHistoryJob?.cancel()
+                if (query.trim().length >= 2) {
+                    searchHistoryJob = lifecycleScope.launch {
+                        delay(1000)
+                        try {
+                            withContext(Dispatchers.IO) {
+                                dao.upsertSearchHistory(
+                                    com.zenoplayer.app.data.SearchHistoryEntity(
+                                        query = query.trim(),
+                                        lastUsedMs = System.currentTimeMillis()
+                                    )
+                                )
+                                dao.pruneSearchHistory()
+                            }
+                        } catch (_: Exception) {
+                        }
+                    }
+                }
             }
             override fun afterTextChanged(s: Editable?) {}
         })
@@ -459,34 +482,24 @@ class MainActivity : FullScreenActivity() {
             Toast.makeText(this, R.string.list_add_failed, Toast.LENGTH_SHORT).show()
             return
         }
-        // C-4: a single HLS stream URL (get.php, master playlist,
-        // .ts segments) is NOT a list — peek at the first 2 KB and
-        // open it directly instead of importing bogus «Sans titre»
-        // .ts entries. A null peek (network…) falls through to the
-        // normal import, which reports its own failure.
+        // P-007: no peek here — the import itself detects a single
+        // HLS media playlist during discovery and collapses it to
+        // one channel. Any http(s) URL may be a playlist; only the
+        // fetched content decides.
         lifecycleScope.launch {
-            val single = try {
-                SourceImporter.peekSingleHls(url)
+            // P1: adding a URL that is already imported
+            // re-imports INTO the same source (same id, stable
+            // item ids) instead of creating a duplicate source.
+            val existingId = try {
+                withContext(Dispatchers.IO) { dao.sourceByUrl(url)?.id }
             } catch (_: Exception) {
                 null
             }
-            if (single == true) {
-                openStreamUrl(url)
-            } else {
-                // P1: adding a URL that is already imported
-                // re-imports INTO the same source (same id, stable
-                // item ids) instead of creating a duplicate source.
-                val existingId = try {
-                    withContext(Dispatchers.IO) { dao.sourceByUrl(url)?.id }
-                } catch (_: Exception) {
-                    null
-                }
-                importWithProgress { onProgress ->
-                    SourceImporter.importM3uUrl(
-                        this@MainActivity, name, url, dao, db,
-                        existingId, onProgress
-                    )
-                }
+            importWithProgress { onProgress ->
+                SourceImporter.importM3uUrl(
+                    this@MainActivity, name, url, dao, db,
+                    existingId, onProgress
+                )
             }
         }
     }
@@ -555,6 +568,23 @@ class MainActivity : FullScreenActivity() {
         val onProgress: (SourceImporter.ImportProgress) -> Unit = { p ->
             runOnUiThread {
                 when (p) {
+                    // P-069: download progress (KB downloaded, total
+                    // when the server sends it — determinate then).
+                    is SourceImporter.ImportProgress.Downloading -> {
+                        val total = p.total
+                        if (total != null && total > 0) {
+                            progressBar.isIndeterminate = false
+                            progressBar.max = 100
+                            progressBar.progress =
+                                ((p.bytes * 100) / total).toInt().coerceIn(0, 100)
+                        } else {
+                            progressBar.isIndeterminate = true
+                        }
+                        statusText.text = getString(
+                            R.string.import_downloading,
+                            p.bytes / 1024
+                        )
+                    }
                     is SourceImporter.ImportProgress.Discovering -> {
                         progressBar.isIndeterminate = true
                         statusText.text =
@@ -587,6 +617,11 @@ class MainActivity : FullScreenActivity() {
                             p.loaded.series, p.loaded.epgPrograms
                         )
                         val extra = buildString {
+                            // P-067: a 304 ends the import as
+                            // "unchanged" — nothing was rewritten.
+                            if (p.unchanged) append("\n").append(
+                                getString(R.string.import_unchanged)
+                            )
                             if (!p.exactMatch) append("\n").append(
                                 getString(
                                     R.string.import_mismatch,

@@ -277,6 +277,25 @@ class ContentListActivity : FullScreenActivity() {
         // emptyMap() anymore).
         val source = com.zenoplayer.app.player.PlaySourceFactory.fromLibraryItem(item)
         ZenoPlayerApp.controller.play(source)
+        // P-038: zap preconnect — warm the sockets of the adjacent
+        // channels in this list, so the next zap starts warm.
+        if (item.kind == ContentKind.CHANNEL.name) {
+            lifecycleScope.launch {
+                val channels = withContext(Dispatchers.IO) {
+                    dao.byKind(ContentKind.CHANNEL.name)
+                }
+                val idx = channels.indexOfFirst { it.id == item.id }
+                if (idx >= 0) {
+                    val neighbours = listOfNotNull(
+                        channels.getOrNull(idx - 1)?.uri,
+                        channels.getOrNull(idx + 1)?.uri
+                    )
+                    if (neighbours.isNotEmpty()) {
+                        ZenoPlayerApp.controller.prefetchNeighbors(neighbours)
+                    }
+                }
+            }
+        }
         startActivity(Intent(this, PlayerActivity::class.java).apply {
             putExtra(PlayerActivity.EXTRA_ITEM_ID, item.id)
             putExtra(PlayerActivity.EXTRA_TITLE, item.title)

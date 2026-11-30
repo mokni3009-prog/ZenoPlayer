@@ -76,6 +76,33 @@ object ErrorReporter {
     /** Max queued reports — oldest dropped first. */
     private const val MAX_QUEUED = 50
 
+    /** P-075: cap on the message and the stack trace (chars each). */
+    const val MAX_PAYLOAD_TEXT_CHARS = 2048
+
+    /**
+     * P-075 — Log Viewer backend: the last [maxLines] lines of the
+     * local log (Logs/zeno-player.log), scrubbed the same way as a
+     * report (no URLs, no user data — the viewer shows technical
+     * lines only). The viewer UI itself is blocked by the UI
+     * freeze; this accessor is the backend it will read.
+     */
+    fun readLocalLogs(context: Context, maxLines: Int = 200): List<String> {
+        return try {
+            val file = java.io.File(
+                com.zenoplayer.app.data.DeviceStorage.subfolder(context, "Logs"),
+                "zeno-player.log"
+            )
+            if (!file.exists()) return emptyList()
+            val lines = file.readLines()
+            val tail = lines.takeLast(maxLines.coerceAtLeast(1))
+            tail.mapNotNull { line ->
+                CrashScrubber.scrubReport(line, "", emptyMap())?.first
+            }
+        } catch (_: Exception) {
+            emptyList()
+        }
+    }
+
     /** Written by the PlaybackService while an item is loaded; deleted
      *  on a clean stop. Present at startup = the previous session ended
      *  while playback was active (crash inside the video engine /
@@ -257,6 +284,10 @@ object ErrorReporter {
      * when the report contains user data that cannot be cleaned —
      * the caller must DROP it. Only generic technical fields are
      * ever put in the payload. Never throws.
+     *
+     * P-075: the message and the stack trace are capped at 2048
+     * characters each (a runaway stack must never bloat the queue
+     * or the request).
      */
     fun buildPayload(
         context: Context,
@@ -270,7 +301,9 @@ object ErrorReporter {
             if (message.isBlank()) return null
             val scrubbed = CrashScrubber.scrubReport(message, stackTrace ?: "", extra)
                 ?: return null
-            val (cleanMessage, cleanStack, cleanExtra) = scrubbed
+            val (rawMessage, rawStack, cleanExtra) = scrubbed
+            val cleanMessage = rawMessage.take(MAX_PAYLOAD_TEXT_CHARS)
+            val cleanStack = rawStack.take(MAX_PAYLOAD_TEXT_CHARS)
             val ctx = JSONObject()
             ctx.put("app", "zeno-player")
             for ((k, v) in cleanExtra) ctx.put(k, v)

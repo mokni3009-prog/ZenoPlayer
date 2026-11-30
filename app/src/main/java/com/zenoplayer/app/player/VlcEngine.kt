@@ -5,6 +5,7 @@ import android.net.Uri
 import android.os.Handler
 import android.os.Looper
 import android.view.SurfaceView
+import com.zenoplayer.app.Prefs
 import com.zenoplayer.app.VlcUserAgent
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -81,18 +82,50 @@ class VlcEngine(private val context: Context) : IPlayerEngine {
     var lastErrorReason: String? = null
         private set
 
+    /** P-021: one-shot alternate UA (the controller sets this when
+     *  ExoPlayer failed with 401/403 — VLC retries once with the
+     *  browser UA). Consumed by the next prepare(). */
+    @Volatile
+    var useAlternateUaOnce: Boolean = false
+
+    /** P-070: pending audio / subtitle delays (ms), applied at
+     *  prepare and live via setAudioDelay / setSpuDelay (µs). */
+    private var pendingAudioDelayMs: Long = 0L
+    private var pendingSubtitleSyncMs: Long = 0L
+
+    /** P-030: network buffer profile (set by the controller before
+     *  prepare) — drives the adaptive caching below. */
+    private var bufferProfile = StabilityManager.PROFILES.getValue(
+        StabilityManager.NetworkClass.FAST
+    )
+
+    override fun setBufferProfile(profile: StabilityManager.BufferProfile) {
+        bufferProfile = profile
+    }
+
+    /**
+     * P-030 — adaptive VLC caching by network (replaces the fixed
+     * 3000 ms): FAST 1500 / LTE 2000 / SLOW 3000. Derived from the
+     * buffer profile the controller sets per network class.
+     */
+    private fun cachingMs(): Int = when {
+        bufferProfile.minBufferMs <= 15_000 -> 1500
+        bufferProfile.minBufferMs <= 20_000 -> 2000
+        else -> 3000
+    }
+
     private fun libVlc(): LibVLC {
         libVlc?.let { return it }
-        // P-10 (Prysm T-16): VLC caching unified at 3000 ms
-        // (network / live / http / file) — was 1500/1500/1000 and
-        // no http-caching. The same four values are also set on
-        // the Media in prepare() (Prysm sets them in both places).
+        // P-030: adaptive caching (see cachingMs) — was a fixed
+        // 3000 ms everywhere (P-10). P-022: adaptive logic is
+        // `highest` (TV alignment), not `predictive`.
+        val caching = cachingMs()
         val options = arrayListOf(
-            "--network-caching=3000",
-            "--live-caching=3000",
-            "--http-caching=3000",
-            "--file-caching=3000",
-            "--adaptive-logic=predictive",
+            "--network-caching=$caching",
+            "--live-caching=$caching",
+            "--http-caching=$caching",
+            "--file-caching=$caching",
+            "--adaptive-logic=highest",
             "--clock-jitter=0",
             "--no-stats",
             "--no-video-title-show",
@@ -135,7 +168,27 @@ class VlcEngine(private val context: Context) : IPlayerEngine {
             when (event.type) {
                 MediaPlayer.Event.Opening -> _state.value = EngineState.Preparing
                 MediaPlayer.Event.Buffering -> {
-                    _state.value = EngineState.Buffering
+                    // P-048: the spinner only when the picture is
+                    // not playing yet and the ratio is under 95%.
+                    // A mid-play stall below 95% still reports
+                    // Buffering (the rebuffer watchdog needs it);
+                    // a ≥ 95% ratio while playing is the final
+                    // refill before the Playing event — no spinner
+                    // flash for it.
+                    val mp2 = mediaPlayer
+                    val ratio = try {
+                        event.buffering
+                    } catch (_: Throwable) {
+                        0f
+                    }
+                    val playing = try {
+                        mp2?.isPlaying == true
+                    } catch (_: Throwable) {
+                        false
+                    }
+                    if (ratio < 95f || !playing) {
+                        _state.value = EngineState.Buffering
+                    }
                 }
                 MediaPlayer.Event.Playing -> {
                     _state.value = EngineState.Playing
@@ -188,13 +241,18 @@ class VlcEngine(private val context: Context) : IPlayerEngine {
     }
 
     /**
-     * P-05: arm the no-video check on Playing. Fires once, 8 s
-     * later, only if the engine is still playing, the media HAS a
-     * video track, and no Vout ever appeared. Audio-only media
-     * (no video track) never fires.
+     * P-05: arm the no-video check on Playing. Fires once, 9.5 s
+     * later (12 s for RTSP, P-036), only if the engine is still
+     * playing, the media HAS a video track, and no Vout ever
+     * appeared. Audio-only media (no video track) never fires.
      */
     private fun armNoVideoCheck() {
         cancelNoVideoCheck()
+        val timeoutMs = if (currentSource?.uri?.startsWith("rtsp", ignoreCase = true) == true) {
+            12_000L
+        } else {
+            9_500L
+        }
         val check = Runnable {
             if (released) return@Runnable
             val mp = mediaPlayer ?: return@Runnable
@@ -208,7 +266,7 @@ class VlcEngine(private val context: Context) : IPlayerEngine {
             }
         }
         noVideoRunnable = check
-        mainHandler.postDelayed(check, 8_000)
+        mainHandler.postDelayed(check, timeoutMs)
     }
 
     private fun cancelNoVideoCheck() {
@@ -275,7 +333,9 @@ class VlcEngine(private val context: Context) : IPlayerEngine {
         }
     }
 
-    override fun prepare(source: PlaySource, startPositionMs: Long) {
+    override fun prepare(source: PlaySource, startPositionMs: Long, softwareFirst: Boolean) {
+        // softwareFirst is ExoPlayer-only (decoder fallback) — VLC
+        // has no equivalent knob; the flag is ignored, never faked.
         released = false
         releasePlayer()
         firstVideoSeen = false
@@ -290,11 +350,16 @@ class VlcEngine(private val context: Context) : IPlayerEngine {
         val media = Media(vlc, Uri.parse(source.uri))
         // C-3: hardware decoding with software fallback allowed.
         media.setHWDecoderEnabled(true, true)
-        // P-10: the same unified 3000 ms caching on the Media.
-        media.addOption(":network-caching=3000")
-        media.addOption(":live-caching=3000")
-        media.addOption(":http-caching=3000")
-        media.addOption(":file-caching=3000")
+        // P-030: the same adaptive caching on the Media.
+        val caching = cachingMs()
+        media.addOption(":network-caching=$caching")
+        media.addOption(":live-caching=$caching")
+        media.addOption(":http-caching=$caching")
+        media.addOption(":file-caching=$caching")
+        // P-048: RTSP socket timeout 8 s.
+        if (source.uri.startsWith("rtsp", ignoreCase = true)) {
+            media.addOption(":rtsp-timeout=8")
+        }
         applyQualityPolicyTo(media)
         // P4 — UA + per-channel headers (rule 12-ب: the default UA
         // stays VLC on every request; a channel-specific User-Agent
@@ -305,10 +370,25 @@ class VlcEngine(private val context: Context) : IPlayerEngine {
         val channelUa = headers.entries.firstOrNull {
             it.key.equals("User-Agent", ignoreCase = true)
         }?.value
-        media.addOption(":http-user-agent=${channelUa ?: VlcUserAgent.value}")
+        // P-021: the channel UA wins; else the one-shot alternate
+        // UA (set by the controller after an Exo 401/403); else
+        // the default VLC UA. The one-shot flag is consumed here.
+        val ua = channelUa
+            ?: if (useAlternateUaOnce) VlcUserAgent.FALLBACK_BROWSER_UA
+            else VlcUserAgent.value
+        useAlternateUaOnce = false
+        media.addOption(":http-user-agent=$ua")
         for ((key, value) in headers) {
             if (key.equals("User-Agent", ignoreCase = true)) continue
             media.addOption(":http-custom-header=$key: $value")
+        }
+        // P-070: audio delay / subtitle sync as media options
+        // (seconds, float) — also applied live below.
+        if (pendingAudioDelayMs != 0L) {
+            media.addOption(":audio-delay=${pendingAudioDelayMs / 1000f}")
+        }
+        if (pendingSubtitleSyncMs != 0L) {
+            media.addOption(":sub-delay=${pendingSubtitleSyncMs / 1000f}")
         }
         // External subtitles: libVLC takes them as a slave media option.
         source.subtitleUri?.let { sub ->
@@ -327,7 +407,10 @@ class VlcEngine(private val context: Context) : IPlayerEngine {
         }
         // Apply the pending speed/volume (set before prepare).
         mp.setRate(pendingSpeed)
-        mp.setVolume((pendingVolume * 100).toInt().coerceIn(0, 200))
+        // P-070: the 100..200 boost applies only when Volume Boost
+        // is on — otherwise the volume caps at 100 (device max).
+        val maxVol = if (Prefs.volumeBoost) 200 else 100
+        mp.setVolume((pendingVolume * 100).toInt().coerceIn(0, maxVol))
         if (source.isLive && pendingSpeed == 1f) {
             // Manual catch-up for live (technique 20): the shared layer
             // watches the lag and nudges the rate 1.02-1.04x.
@@ -342,6 +425,19 @@ class VlcEngine(private val context: Context) : IPlayerEngine {
             mp.play()
         } catch (_: Throwable) {
             return
+        }
+        // P-070: apply the audio / subtitle delays live (µs).
+        try {
+            if (pendingAudioDelayMs != 0L) {
+                mp.setAudioDelay(pendingAudioDelayMs * 1000L)
+            }
+        } catch (_: Throwable) {
+        }
+        try {
+            if (pendingSubtitleSyncMs != 0L) {
+                mp.setSpuDelay(pendingSubtitleSyncMs * 1000L)
+            }
+        } catch (_: Throwable) {
         }
         // Seek after play: libVLC ignores setTime before playback starts.
         if (pendingStartPositionMs > 0) {
@@ -448,9 +544,46 @@ class VlcEngine(private val context: Context) : IPlayerEngine {
         pendingVolume = volume
         // libVLC volume is 0..200 — the 100..200 range is the in-app
         // boost (device already at max), same rule as Zeno Play.
+        // P-070: the boost applies only when Volume Boost is on.
+        if (released) return
+        val maxVol = if (Prefs.volumeBoost) 200 else 100
+        try {
+            mediaPlayer?.setVolume((volume * 100).toInt().coerceIn(0, maxVol))
+        } catch (_: Throwable) {
+        }
+    }
+
+    /** P-070: audio delay in ms (libVLC setAudioDelay takes µs). */
+    override fun setAudioDelayMs(ms: Long) {
+        pendingAudioDelayMs = ms
         if (released) return
         try {
-            mediaPlayer?.setVolume((volume * 100).toInt().coerceIn(0, 200))
+            mediaPlayer?.setAudioDelay(ms * 1000L)
+        } catch (_: Throwable) {
+        }
+    }
+
+    /** P-070: subtitle sync offset in ms (libVLC setSpuDelay, µs). */
+    override fun setSubtitleSyncMs(ms: Long) {
+        pendingSubtitleSyncMs = ms
+        if (released) return
+        try {
+            mediaPlayer?.setSpuDelay(ms * 1000L)
+        } catch (_: Throwable) {
+        }
+    }
+
+    /**
+     * P-076: back to the live edge — libVLC has no live-edge seek,
+     * so a restart (stop + play) re-connects at the edge. The
+     * controller re-prepares instead when it can; this is the
+     * engine-level fallback.
+     */
+    override fun goLive() {
+        if (released) return
+        try {
+            mediaPlayer?.stop()
+            mediaPlayer?.play()
         } catch (_: Throwable) {
         }
     }

@@ -83,6 +83,65 @@ class AudioFxManager {
         sessionId = 0
     }
 
+    // --- P-070: the stored settings, read from ONE place -----------
+    // The prefs existed with no reader (volumeBoost, sleepTimer,
+    // audioDelay, dualSubtitles, subtitleSync). Every reader lives
+    // here so the controller and the engines never scatter Prefs
+    // reads — and so a setting that is off stays off everywhere.
+
+    companion object {
+        /** Volume boost on? When off, the volume caps at 1.0 (the
+         *  device max) — the in-app gain stage never runs. */
+        fun volumeBoostEnabled(): Boolean = try {
+            Prefs.volumeBoost
+        } catch (_: Exception) {
+            false
+        }
+
+        /** The volume fraction the app may actually use: capped at
+         *  1.0 when the boost is off, 0..2.0 when it is on. */
+        fun effectiveVolumeFraction(fraction: Float): Float {
+            val f = fraction.coerceIn(0f, 2f)
+            return if (volumeBoostEnabled()) f else minOf(f, 1f)
+        }
+
+        /** Total audio delay in ms: the setting + the Bluetooth
+         *  extra (a Bluetooth headset always adds its own lag). */
+        fun audioDelayMs(): Long = try {
+            Prefs.audioDelayMs + Prefs.bluetoothDelayMs
+        } catch (_: Exception) {
+            0L
+        }
+
+        /** Subtitle sync offset in ms (VLC :sub-delay / setSpuDelay). */
+        fun subtitleSyncMs(): Long = try {
+            Prefs.subtitleSyncMs
+        } catch (_: Exception) {
+            0L
+        }
+
+        /**
+         * Dual subtitles on? The pref exists, but rendering two
+         * subtitle tracks needs a SECOND subtitle view — a UI
+         * change, blocked by the UI freeze. The reader returns the
+         * pref; the controller records the limitation and shows one
+         * track until the view is approved.
+         */
+        fun dualSubtitlesEnabled(): Boolean = try {
+            Prefs.dualSubtitles
+        } catch (_: Exception) {
+            false
+        }
+
+        /** Sleep timer in minutes (0 = off). The controller arms
+         *  it on Playing and cancels it on pause/stop. */
+        fun sleepTimerMinutes(): Int = try {
+            Prefs.sleepTimerMinutes
+        } catch (_: Exception) {
+            0
+        }
+    }
+
     enum class EqPreset(val levels: FloatArray) {
         FLAT(floatArrayOf(0f, 0f, 0f, 0f, 0f, 0f, 0f, 0f, 0f, 0f)),
         BASS(floatArrayOf(6f, 5f, 4f, 2f, 0f, 0f, 0f, 0f, 0f, 0f)),

@@ -110,6 +110,16 @@ class PlayerActivity : FullScreenActivity() {
         playerTitle.isSelected = true
 
         controller.attachSurface(surfaceView)
+        // P-081: alternate-source failover — the controller tries
+        // this once on GiveUp (same URL, another source). Set here:
+        // the activity owns the DAO.
+        controller.alternateLookup = { url ->
+            val dao = AppDatabase.get(this@PlayerActivity).libraryDao()
+            val items = dao.itemsByUrl(url)
+            val current = currentItemId
+            val alt = items.firstOrNull { it.id != current }
+            alt?.let { com.zenoplayer.app.player.PlaySourceFactory.fromLibraryItem(it) }
+        }
         // P5 (1) / C-2: VLC must stop drawing the INSTANT the
         // surface dies — Android destroys the SurfaceView surface
         // before onDestroy() during back navigation, and VLC keeps
@@ -150,6 +160,68 @@ class PlayerActivity : FullScreenActivity() {
                 IntentFilter("android.media.VOLUME_CHANGED_ACTION")
             )
         }
+    }
+
+    /**
+     * P-086: assignable remote shortcuts — a TV remote key mapped
+     * to an action runs it here. Unassigned keys fall through to
+     * the normal handling (nothing changes for the phone UI).
+     */
+    override fun dispatchKeyEvent(event: android.view.KeyEvent): Boolean {
+        val action = com.zenoplayer.app.ui.tv.TvRemote.dispatchShortcut(event)
+        if (action != null) {
+            when (action) {
+                com.zenoplayer.app.ui.tv.TvRemote.ShortcutAction.PLAY_PAUSE ->
+                    controller.togglePlayPause()
+                com.zenoplayer.app.ui.tv.TvRemote.ShortcutAction.STOP ->
+                    controller.stop()
+                com.zenoplayer.app.ui.tv.TvRemote.ShortcutAction.SEEK_FORWARD_10 ->
+                    controller.seekBy(10_000)
+                com.zenoplayer.app.ui.tv.TvRemote.ShortcutAction.SEEK_BACK_10 ->
+                    controller.seekBy(-10_000)
+                com.zenoplayer.app.ui.tv.TvRemote.ShortcutAction.SEEK_FORWARD_30 ->
+                    controller.seekBy(30_000)
+                com.zenoplayer.app.ui.tv.TvRemote.ShortcutAction.SEEK_BACK_30 ->
+                    controller.seekBy(-30_000)
+                com.zenoplayer.app.ui.tv.TvRemote.ShortcutAction.NEXT_EPISODE ->
+                    playNextEpisode()
+                com.zenoplayer.app.ui.tv.TvRemote.ShortcutAction.PREV_EPISODE ->
+                    controller.seekBy(-10_000)
+                com.zenoplayer.app.ui.tv.TvRemote.ShortcutAction.VOLUME_UP ->
+                    controller.setVolumeFraction(
+                        (controller.uiState.value.volume + 0.1f).coerceIn(0f, 2f)
+                    )
+                com.zenoplayer.app.ui.tv.TvRemote.ShortcutAction.VOLUME_DOWN ->
+                    controller.setVolumeFraction(
+                        (controller.uiState.value.volume - 0.1f).coerceIn(0f, 2f)
+                    )
+                com.zenoplayer.app.ui.tv.TvRemote.ShortcutAction.MUTE ->
+                    controller.setVolumeFraction(0f)
+                com.zenoplayer.app.ui.tv.TvRemote.ShortcutAction.SPEED_UP -> {
+                    val speeds = floatArrayOf(0.25f, 0.5f, 0.75f, 1f, 1.25f, 1.5f, 2f, 4f)
+                    val cur = controller.uiState.value.speed
+                    val idx = speeds.indexOfFirst { it == cur }.let { if (it < 0) 3 else it }
+                    controller.setSpeed(speeds[(idx + 1).coerceAtMost(speeds.size - 1)])
+                }
+                com.zenoplayer.app.ui.tv.TvRemote.ShortcutAction.SPEED_DOWN -> {
+                    val speeds = floatArrayOf(0.25f, 0.5f, 0.75f, 1f, 1.25f, 1.5f, 2f, 4f)
+                    val cur = controller.uiState.value.speed
+                    val idx = speeds.indexOfFirst { it == cur }.let { if (it < 0) 3 else it }
+                    controller.setSpeed(speeds[(idx - 1).coerceAtLeast(0)])
+                }
+                com.zenoplayer.app.ui.tv.TvRemote.ShortcutAction.SPEED_RESET ->
+                    controller.setSpeed(1f)
+                com.zenoplayer.app.ui.tv.TvRemote.ShortcutAction.GO_LIVE ->
+                    controller.goLive()
+                com.zenoplayer.app.ui.tv.TvRemote.ShortcutAction.BACK -> {
+                    if (!locked) finish()
+                }
+                com.zenoplayer.app.ui.tv.TvRemote.ShortcutAction.EXIT -> finish()
+                else -> return super.dispatchKeyEvent(event)
+            }
+            return true
+        }
+        return super.dispatchKeyEvent(event)
     }
 
     private fun setupControls() {
@@ -314,6 +386,12 @@ class PlayerActivity : FullScreenActivity() {
                 controller.play(source)
                 currentItemId = next.id
                 playerTitle.text = next.title
+                // P-038: zap preconnect — warm the socket of the
+                // episode AFTER next, so the next zap starts warm.
+                val afterNext = episodes.getOrNull(episodes.indexOf(next) + 1)
+                if (afterNext != null) {
+                    controller.prefetchNeighbors(listOf(afterNext.uri))
+                }
             } else {
                 Toast.makeText(
                     this@PlayerActivity, R.string.series_done, Toast.LENGTH_SHORT
@@ -391,8 +469,11 @@ class PlayerActivity : FullScreenActivity() {
         AlertDialog.Builder(this)
             .setTitle(R.string.sleep_timer)
             .setItems(minutes) { _, which ->
-                val mins = minutes[which].toLong()
-                handler.postDelayed({ controller.pause() }, mins * 60_000)
+                // P-070: the timer lives in the controller now (it
+                // survives pause/resume and keeps its remaining
+                // time) — the dialog only sets the pref + arms it.
+                Prefs.sleepTimerMinutes = minutes[which].toInt()
+                controller.armSleepTimer()
                 Toast.makeText(
                     this,
                     getString(R.string.sleep_timer_set, minutes[which]),

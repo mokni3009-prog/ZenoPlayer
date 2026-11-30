@@ -38,7 +38,13 @@ object UpdateChecker {
         .readTimeout(30, TimeUnit.SECONDS)
         .build()
 
-    data class UpdateInfo(val versionName: String, val apkUrl: String, val size: Long)
+    data class UpdateInfo(
+        val versionName: String,
+        val apkUrl: String,
+        val size: Long,
+        /** P-074: URL of the release's `.sha256` asset, when present. */
+        val sha256Url: String? = null
+    )
 
     /** Returns an update if the latest release is newer than [currentVersion]. */
     suspend fun check(currentVersion: String): UpdateInfo? = withContext(Dispatchers.IO) {
@@ -53,21 +59,91 @@ object UpdateChecker {
                 if (tag.isBlank() || tag == currentVersion) return@withContext null
                 if (compareVersions(tag, currentVersion) <= 0) return@withContext null
                 val assets = json.optJSONArray("assets") ?: return@withContext null
+                var apkUrl: String? = null
+                var apkSize = 0L
+                var sha256Url: String? = null
                 for (i in 0 until assets.length()) {
                     val a = assets.optJSONObject(i) ?: continue
                     val name = a.optString("name")
                     if (name.endsWith(".apk")) {
-                        return@withContext UpdateInfo(
-                            versionName = tag,
-                            apkUrl = a.optString("browser_download_url"),
-                            size = a.optLong("size")
-                        )
+                        apkUrl = a.optString("browser_download_url")
+                        apkSize = a.optLong("size")
+                    }
+                    // P-074: a `.sha256` asset next to the APK.
+                    if (name.endsWith(".sha256")) {
+                        sha256Url = a.optString("browser_download_url")
                     }
                 }
-                null
+                val url = apkUrl ?: return@withContext null
+                UpdateInfo(
+                    versionName = tag, apkUrl = url, size = apkSize,
+                    sha256Url = sha256Url
+                )
             }
         } catch (_: Exception) {
             null
+        }
+    }
+
+    /**
+     * P-074: periodic auto-check — at most once per 24 h from app
+     * start. Returns the update when one is due and newer, null
+     * otherwise (never throws). The caller shows the update prompt.
+     */
+    suspend fun checkIfDue(context: Context): UpdateInfo? {
+        return try {
+            val now = System.currentTimeMillis()
+            val last = com.zenoplayer.app.Prefs.lastUpdateCheckMs
+            if (now - last < 24 * 60 * 60 * 1000L) return null
+            com.zenoplayer.app.Prefs.lastUpdateCheckMs = now
+            check(currentVersion(context))
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    /** P-074: delete the stale downloaded APK (after install + on check). */
+    fun cleanupOldApk(context: Context) {
+        try {
+            File(context.cacheDir, "zeno-player-update.apk").delete()
+        } catch (_: Exception) {
+        }
+    }
+
+    /**
+     * P-074: verify a downloaded APK — SHA-256 against the release's
+     * `.sha256` asset when one exists, else the size check against
+     * the release asset. Never throws; false means "do not install".
+     */
+    suspend fun verifyDownload(apk: File, info: UpdateInfo): Boolean {
+        return withContext(Dispatchers.IO) {
+            try {
+                val shaUrl = info.sha256Url
+                if (shaUrl != null) {
+                    val req = Request.Builder().url(shaUrl).build()
+                    val expected = http.newCall(req).execute().use { resp ->
+                        if (!resp.isSuccessful) return@withContext false
+                        resp.body?.string()?.trim()
+                            ?.split(Regex("\\s+"))?.firstOrNull()
+                            ?.lowercase()
+                    } ?: return@withContext false
+                    val digest = java.security.MessageDigest.getInstance("SHA-256")
+                    apk.inputStream().use { input ->
+                        val buf = ByteArray(64 * 1024)
+                        var n: Int
+                        while (input.read(buf).also { n = it } != -1) {
+                            digest.update(buf, 0, n)
+                        }
+                    }
+                    val actual = digest.digest()
+                        .joinToString("") { "%02x".format(it) }
+                    return@withContext actual == expected
+                }
+                // No .sha256 asset: fall back to the size check.
+                info.size <= 0L || apk.length() == info.size
+            } catch (_: Exception) {
+                false
+            }
         }
     }
 

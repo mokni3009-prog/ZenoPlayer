@@ -33,7 +33,9 @@ object PlaySourceFactory {
             headers = parseHeadersJson(item.headersJson),
             seriesId = item.seriesId,
             season = item.season,
-            episodeIndex = item.episode ?: -1
+            episodeIndex = item.episode ?: -1,
+            // P-049: the declared manifest type rides to routeFor().
+            manifestType = item.manifestType
         )
     }
 

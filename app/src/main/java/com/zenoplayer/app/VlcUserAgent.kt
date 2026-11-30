@@ -44,6 +44,17 @@ object VlcUserAgent {
     val value: String get() = "VLC/$version LibVLC/$version"
 
     /**
+     * P-021 — alternate User-Agent for the one-shot 401/403 retry:
+     * a plain desktop/mobile browser string. Some providers refuse
+     * the VLC UA on their manifest but accept a browser UA; the
+     * retry happens ONCE per request, inside the engine, before
+     * the coordinator ever sees the error.
+     */
+    const val FALLBACK_BROWSER_UA =
+        "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 " +
+            "(KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36"
+
+    /**
      * OkHttp interceptor: stamps the VLC User-Agent on every request
      * that does not already carry one.
      *

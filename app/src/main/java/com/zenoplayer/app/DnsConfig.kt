@@ -112,6 +112,11 @@ object DnsConfig {
      * acceptance). Tries the selected provider first, then the other
      * approved provider. NEVER the system/network DNS.
      *
+     * P-077: a 5-minute TTL cache sits in front of DoH — a channel
+     * zap that re-resolves the same host does not pay a DoH round
+     * trip every time. The cache is in-memory only (a restart
+     * clears it) and keyed by hostname + provider.
+     *
      * DECISION (v1.0.2, rule 12-ج exception): a LITERAL IP address
      * (`http://192.168.1.10:8080/...`) needs no DNS lookup at all —
      * it bypasses DoH entirely and is returned directly. This is
@@ -119,10 +124,20 @@ object DnsConfig {
      * address IS the answer. Hostnames always go through DoH.
      */
     val currentDns: Dns = object : Dns {
+        private val cache = java.util.concurrent.ConcurrentHashMap<String, Pair<List<InetAddress>, Long>>()
+
         override fun lookup(hostname: String): List<InetAddress> {
             // Literal IP: no lookup needed — bypass DoH (decision).
             parseLiteralIp(hostname)?.let { return listOf(it) }
             val selected = selectedProvider()
+            // P-077: 5-minute TTL cache (hostname + provider).
+            val cacheKey = "${selected.key}:$hostname"
+            val cached = cache[cacheKey]
+            if (cached != null &&
+                System.currentTimeMillis() - cached.second < DNS_CACHE_TTL_MS
+            ) {
+                return cached.first
+            }
             val ordered = listOf(selected) + Provider.values().filter { it != selected }
             var lastError: Exception? = null
             for (provider in ordered) {
@@ -130,6 +145,8 @@ object DnsConfig {
                     val addresses = dohByProvider.getValue(provider).lookup(hostname)
                     if (addresses.isNotEmpty()) {
                         lastAnsweringProvider = provider
+                        cache[cacheKey] =
+                            addresses to System.currentTimeMillis()
                         return addresses
                     }
                 } catch (e: Exception) {
@@ -143,6 +160,9 @@ object DnsConfig {
             )
         }
     }
+
+    /** P-077: DoH answer TTL (5 minutes). */
+    const val DNS_CACHE_TTL_MS = 5 * 60 * 1000L
 
     /** Parses a literal IPv4/IPv6 address, or null for hostnames.
      *  Uses only string checks + InetAddress.getByAddress — never
