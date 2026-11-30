@@ -43,11 +43,30 @@ object VlcUserAgent {
     /** "VLC/<version> LibVLC/<version>" — identical for both engines. */
     val value: String get() = "VLC/$version LibVLC/$version"
 
-    /** OkHttp interceptor: stamps the VLC User-Agent on every request. */
+    /**
+     * OkHttp interceptor: stamps the VLC User-Agent on every request
+     * that does not already carry one.
+     *
+     * Per-channel override (P3/P4, clarification 2026-11-30 17:01):
+     * when a playlist channel requests its OWN User-Agent through
+     * its headers, that UA is set on the request itself (HlsProbe,
+     * ExoEngine's OkHttpDataSource) and the interceptor MUST leave
+     * it alone — the old unconditional `.header("User-Agent", value)`
+     * silently REPLACED the channel UA with the VLC UA on every
+     * request, so a channel that requires its own UA (e.g. Chrome)
+     * failed in ExoPlayer AND in the HLS probe, while VLC (which
+     * sets :http-user-agent directly) worked. The default stays
+     * VLC (rule 12-ب) — an override exists only when the channel
+     * asked for it.
+     */
     fun userAgentInterceptor(): okhttp3.Interceptor = okhttp3.Interceptor { chain ->
-        val request = chain.request().newBuilder()
-            .header("User-Agent", value)
-            .build()
-        chain.proceed(request)
+        val request = chain.request()
+        if (request.header("User-Agent") == null) {
+            chain.proceed(
+                request.newBuilder().header("User-Agent", value).build()
+            )
+        } else {
+            chain.proceed(request)
+        }
     }
 }

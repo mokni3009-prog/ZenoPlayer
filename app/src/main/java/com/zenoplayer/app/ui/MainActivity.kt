@@ -38,7 +38,6 @@ import com.zenoplayer.app.data.DeviceStorage
 import com.zenoplayer.app.data.LibraryItemEntity
 import com.zenoplayer.app.data.MediaStoreRepository
 import com.zenoplayer.app.data.SourceImporter
-import com.zenoplayer.app.player.PlaySource
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -329,7 +328,21 @@ class MainActivity : FullScreenActivity() {
             } catch (_: Exception) {
                 emptyList()
             }
-            val stored = withContext(Dispatchers.IO) { dao.all() }
+            // H14: paged load (5000 rows at a time) instead of one
+            // unbounded dao.all() — the same pattern that OOM'd
+            // Zeno TV on a 150k list. Rows stream into the list;
+            // the UI updates per page.
+            val stored = mutableListOf<LibraryItemEntity>()
+            withContext(Dispatchers.IO) {
+                var offset = 0
+                while (true) {
+                    val page = dao.paged(5000, offset)
+                    if (page.isEmpty()) break
+                    stored += page
+                    offset += page.size
+                    if (page.size < 5000) break
+                }
+            }
             val byId = stored.associateBy { it.id }
             val merged = (device + stored.filter { it.sourceId != null })
                 .map { item ->
@@ -379,15 +392,9 @@ class MainActivity : FullScreenActivity() {
     }
 
     private fun openItem(item: LibraryItemEntity) {
-        val source = PlaySource(
-            id = item.id,
-            uri = item.uri,
-            title = item.title,
-            isLive = item.kind == ContentKind.CHANNEL.name,
-            seriesId = item.seriesId,
-            season = item.season,
-            episodeIndex = item.episode ?: -1
-        )
+        // C-5: mimeType + headers are filled by the factory (never
+        // emptyMap() anymore).
+        val source = com.zenoplayer.app.player.PlaySourceFactory.fromLibraryItem(item)
         ZenoPlayerApp.controller.play(
             source,
             startPositionMs = if (Prefs.autoResume) item.resumePositionMs else 0L
@@ -439,8 +446,24 @@ class MainActivity : FullScreenActivity() {
             Toast.makeText(this, R.string.list_add_failed, Toast.LENGTH_SHORT).show()
             return
         }
-        importWithProgress { onProgress ->
-            SourceImporter.importM3uUrl(name, url, dao, onProgress)
+        // C-4: a single HLS stream URL (get.php, master playlist,
+        // .ts segments) is NOT a list — peek at the first 2 KB and
+        // open it directly instead of importing bogus «Sans titre»
+        // .ts entries. A null peek (network…) falls through to the
+        // normal import, which reports its own failure.
+        lifecycleScope.launch {
+            val single = try {
+                SourceImporter.peekSingleHls(url)
+            } catch (_: Exception) {
+                null
+            }
+            if (single == true) {
+                openStreamUrl(url)
+            } else {
+                importWithProgress { onProgress ->
+                    SourceImporter.importM3uUrl(name, url, dao, onProgress)
+                }
+            }
         }
     }
 
@@ -573,12 +596,11 @@ class MainActivity : FullScreenActivity() {
             Toast.makeText(this, R.string.list_add_failed, Toast.LENGTH_SHORT).show()
             return
         }
-        val source = PlaySource(
-            id = "stream-${url.hashCode()}",
-            uri = url,
-            title = url,
-            isLive = url.endsWith(".m3u8", ignoreCase = true)
-        )
+        // C-5/C-9: mimeType + headers from the factory; isLive is
+        // computed from the MIME / extension AFTER stripping the
+        // query string (`?token=` used to break the .m3u8 test).
+        // A VLC-style `|` header suffix is split out, not played.
+        val source = com.zenoplayer.app.player.PlaySourceFactory.fromUrl(url)
         ZenoPlayerApp.controller.play(source)
         startActivity(Intent(this, PlayerActivity::class.java).apply {
             putExtra(PlayerActivity.EXTRA_ITEM_ID, source.id)

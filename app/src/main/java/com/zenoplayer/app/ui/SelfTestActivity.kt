@@ -60,12 +60,19 @@ class SelfTestActivity : FullScreenActivity() {
             val detail = result.checks.joinToString("\n") {
                 "${it.id}:${it.status}:${it.detail}"
             }
-            ErrorReporter.report(
+            // §22: "report_sent" ONLY after a successful enqueue —
+            // the old code toasted success unconditionally.
+            val ok = ErrorReporter.enqueueReport(
                 this, "self-test",
                 "Self-test: ${result.passed} passed, ${result.failed} failed, ${result.skipped} skipped",
                 extra = mapOf("detail" to detail)
             )
-            Toast.makeText(this, R.string.report_sent, Toast.LENGTH_SHORT).show()
+            if (ok) {
+                ErrorReporter.flushPendingReports(this)
+                Toast.makeText(this, R.string.report_sent, Toast.LENGTH_SHORT).show()
+            } else {
+                Toast.makeText(this, R.string.report_failed, Toast.LENGTH_LONG).show()
+            }
         }
     }
 }

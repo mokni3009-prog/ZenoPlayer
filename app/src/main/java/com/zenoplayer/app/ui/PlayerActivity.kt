@@ -29,7 +29,6 @@ import com.zenoplayer.app.data.AppDatabase
 import com.zenoplayer.app.feature.GestureHandler
 import com.zenoplayer.app.player.EngineId
 import com.zenoplayer.app.player.EngineState
-import com.zenoplayer.app.player.PlaySource
 import com.zenoplayer.app.service.PlaybackService
 import kotlinx.coroutines.launch
 
@@ -111,6 +110,26 @@ class PlayerActivity : FullScreenActivity() {
         playerTitle.isSelected = true
 
         controller.attachSurface(surfaceView)
+        // P5 (1) / C-2: VLC must stop drawing the INSTANT the
+        // surface dies — Android destroys the SurfaceView surface
+        // before onDestroy() during back navigation, and VLC keeps
+        // writing into it (native SIGSEGV). Detach on
+        // surfaceDestroyed, re-attach on surfaceCreated (rotation /
+        // PiP return).
+        surfaceView.holder.addCallback(object : android.view.SurfaceHolder.Callback {
+            override fun surfaceCreated(holder: android.view.SurfaceHolder) {
+                controller.attachSurface(surfaceView)
+            }
+
+            override fun surfaceChanged(
+                holder: android.view.SurfaceHolder, format: Int, width: Int, height: Int
+            ) {
+            }
+
+            override fun surfaceDestroyed(holder: android.view.SurfaceHolder) {
+                controller.attachSurface(null)
+            }
+        })
         PlaybackService.start(this)
 
         setupControls()
@@ -281,19 +300,17 @@ class PlayerActivity : FullScreenActivity() {
         val seriesId = currentSeriesId ?: return
         lifecycleScope.launch {
             val dao = AppDatabase.get(this@PlayerActivity).libraryDao()
-            val episodes = dao.byKind("EPISODE")
-                .filter { it.seriesId == seriesId }
-                .sortedBy { it.episode ?: 0 }
+            // H14: targeted series query, not dao.byKind("EPISODE")
+            // + in-memory filter.
+            val episodes = dao.bySeries(seriesId)
             val current = episodes.firstOrNull { it.id == currentItemId }
             val next = episodes.getOrNull(
                 (episodes.indexOf(current) + 1).coerceAtLeast(0)
             )
             if (next != null) {
-                val source = PlaySource(
-                    id = next.id, uri = next.uri, title = next.title,
-                    isLive = false, seriesId = seriesId,
-                    season = next.season, episodeIndex = next.episode ?: -1
-                )
+                // C-5: mimeType + headers from the factory.
+                val source =
+                    com.zenoplayer.app.player.PlaySourceFactory.fromLibraryItem(next)
                 controller.play(source)
                 currentItemId = next.id
                 playerTitle.text = next.title
@@ -457,10 +474,26 @@ class PlayerActivity : FullScreenActivity() {
         }
     }
 
+    override fun onResume() {
+        super.onResume()
+        // C-2: re-attach the surface after onPause() detached it
+        // (and after a surfaceDestroyed/re-created cycle).
+        controller.attachSurface(surfaceView)
+    }
+
     override fun onPause() {
         super.onPause()
         saveResume(controller.currentSnapshot().positionMs)
         controller.updatePlaybackState()
+        // C-2: detach the surface when leaving (the engine keeps
+        // playing audio in the background service). NOT in PiP —
+        // the floating window still needs its surface.
+        // isInPictureInPictureMode needs API 26 — guard it (G5).
+        val inPip = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
+            isInPictureInPictureMode
+        if (!inPip) {
+            controller.attachSurface(null)
+        }
     }
 
     override fun onDestroy() {

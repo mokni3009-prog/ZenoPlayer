@@ -5,12 +5,14 @@ import android.net.Uri
 import android.view.SurfaceView
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
+import androidx.media3.common.MimeTypes
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.Tracks
+import androidx.media3.datasource.DataSource
 import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.datasource.cache.CacheDataSource
-import androidx.media3.datasource.cache.NoOpCacheEvictor
+import androidx.media3.datasource.cache.LeastRecentlyUsedCacheEvictor
 import androidx.media3.datasource.cache.SimpleCache
 import androidx.media3.datasource.okhttp.OkHttpDataSource
 import androidx.media3.common.audio.AudioProcessor
@@ -19,15 +21,20 @@ import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.LoadControl
+import androidx.media3.exoplayer.dash.DashMediaSource
 import androidx.media3.exoplayer.hls.HlsMediaSource
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import androidx.media3.exoplayer.source.MediaSource
 import androidx.media3.exoplayer.trackselection.AdaptiveTrackSelection
 import androidx.media3.exoplayer.trackselection.DefaultTrackSelector
 import androidx.media3.exoplayer.upstream.DefaultBandwidthMeter
+import androidx.media3.datasource.HttpDataSource
 import java.nio.ByteBuffer
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -70,42 +77,109 @@ class ExoEngine(private val context: Context) : IPlayerEngine {
     private var player: ExoPlayer? = null
     private var surfaceView: SurfaceView? = null
     private var policy = QualityPolicy()
-    private var positionJobLaunched = false
+    private var bufferProfile = StabilityManager.PROFILES.getValue(
+        StabilityManager.NetworkClass.FAST
+    )
+    private var positionJob: Job? = null
     private var pendingSubtitleUri: String? = null
+    /** P5 principle (clarification 2026-11-30 17:01): the released
+     *  guard + catch (Throwable) + "never call a released engine"
+     *  apply to ExoEngine too, not VLC only. Set first in
+     *  release(); every listener callback and prepare() check it.
+     *  The controller creates a FRESH engine per switch, so
+     *  prepare-after-release never happens in practice — the guard
+     *  makes it fail safe instead of building a player on a
+     *  cancelled scope. */
+    @Volatile
+    private var released = false
     /** Values set before prepare() (the controller sets speed/volume
      *  before the player exists) — applied once the player is built. */
     private var pendingSpeed = 1f
     private var pendingVolume = 1f
+    /** Current item, kept for the one-shot HLS retry (P2). */
+    private var currentSource: PlaySource? = null
+    private var currentStartPositionMs: Long = 0L
+    /** P2: true while the HLS-fallback re-prepare is in flight.
+     *  Reset on STATE_READY (a successful play re-arms the retry)
+     *  and on every fresh prepare() (a new item). */
+    private var pendingHlsFallback = false
 
     // Disk cache for timeshift / re-watch (technique 16).
-    private val cache: SimpleCache by lazy {
+    // G2 FIX (v1.0.2): the old code created a NEW SimpleCache on the
+    // same folder at every engine creation and NEVER released it —
+    // the second engine threw IllegalStateException("Another
+    // SimpleCache instance uses the folder") uncaught in prepare(),
+    // crashing exactly in the fallback path (Exo→VLC→Exo, or a
+    // second item). The cache is now ONE nullable instance, created
+    // lazily and RELEASED in release() (never in prepare()).
+    // C-6 FIX: NoOpCacheEvictor is replaced by a 512 MB LRU evictor
+    // (an unbounded cache grew forever).
+    private var cache: SimpleCache? = null
+
+    private fun obtainCache(): SimpleCache {
+        cache?.let { return it }
         val dir = File(context.cacheDir, "exo_cache")
-        SimpleCache(
-            dir, NoOpCacheEvictor(),
+        return SimpleCache(
+            dir,
+            LeastRecentlyUsedCacheEvictor(512L * 1024 * 1024),
             androidx.media3.database.StandaloneDatabaseProvider(context)
-        )
+        ).also { cache = it }
+    }
+
+    private fun releaseCache() {
+        try { cache?.release() } catch (_: Throwable) {}
+        cache = null
     }
 
     private fun loadControl(): LoadControl {
-        // Buffer profiles per network (techniques 9-10). Values in ms.
+        // Buffer profiles per network (techniques 9-10) — H3: the
+        // profile is now WIRED (setBufferProfile, called by the
+        // controller from StabilityManager.bufferProfile()) instead
+        // of dead code. Values in ms.
+        val p = bufferProfile
         return DefaultLoadControl.Builder()
             .setBufferDurationsMs(
-                /* minBufferMs */ 15_000,
-                /* maxBufferMs */ 60_000,
-                /* bufferForPlaybackMs */ 2_500,
-                /* bufferForPlaybackAfterRebufferMs */ 5_000
+                /* minBufferMs */ p.minBufferMs,
+                /* maxBufferMs */ p.maxBufferMs,
+                /* bufferForPlaybackMs */ p.forPlaybackMs,
+                /* bufferForPlaybackAfterRebufferMs */ p.forPlaybackAfterRebufferMs
             )
             .setPrioritizeTimeOverSizeThresholds(true)
             .setTargetBufferBytes(C.LENGTH_UNSET)
             .build()
     }
 
-    private fun buildPlayer(headers: Map<String, String>): ExoPlayer {
+    override fun setBufferProfile(profile: StabilityManager.BufferProfile) {
+        bufferProfile = profile
+    }
+
+    private fun buildPlayer(
+        headers: Map<String, String>,
+        useCache: Boolean
+    ): Pair<ExoPlayer, DataSource.Factory> {
         // HTTP through OkHttp (plan 12-ج + 12-ب): the selected DNS
         // (DNS-over-HTTPS to Cloudflare/Google — NEVER the network
         // DNS) + the VLC User-Agent on every request. The per-source
         // headers (Referer/Authorization…) ride as default request
         // properties, as before.
+        //
+        // P3/P4 — headers reach EXOPLAYER too, not VLC only
+        // (clarification 2026-11-30 17:01): the SAME OkHttpDataSource
+        // factory serves the manifest, every segment AND the AES-128
+        // key requests (HlsMediaSource uses one factory for all of
+        // them), so the channel headers + UA apply to all three.
+        // The channel User-Agent (if the playlist asked for one) is
+        // set explicitly via setUserAgent and STRIPPED from the
+        // default-properties map, so the result does not depend on
+        // Media3's internal ordering of setUserAgent vs
+        // defaultRequestProperties; the UA interceptor also leaves
+        // an already-set User-Agent alone (see VlcUserAgent).
+        val channelUa = headers.entries.firstOrNull {
+            it.key.equals("User-Agent", ignoreCase = true)
+        }?.value
+        val requestHeaders = headers.filterKeys {
+            !it.equals("User-Agent", ignoreCase = true)
+        }
         val okHttpClient = OkHttpClient.Builder()
             .dns(DnsConfig.currentDns)
             .addInterceptor(VlcUserAgent.userAgentInterceptor())
@@ -114,14 +188,23 @@ class ExoEngine(private val context: Context) : IPlayerEngine {
             .followRedirects(true)
             .build()
         val httpFactory = OkHttpDataSource.Factory(okHttpClient)
-            .setUserAgent(VlcUserAgent.value)
-            .setDefaultRequestProperties(headers)
-        val dataSourceFactory = DefaultDataSource.Factory(context, httpFactory)
-        val cacheSourceFactory = CacheDataSource.Factory()
-            .setCache(cache)
-            .setUpstreamDataSourceFactory(dataSourceFactory)
-            .setFlags(CacheDataSource.FLAG_IGNORE_CACHE_ON_ERROR)
-        val mediaSourceFactory = DefaultMediaSourceFactory(cacheSourceFactory)
+            .setUserAgent(channelUa ?: VlcUserAgent.value)
+            .setDefaultRequestProperties(requestHeaders)
+        val upstreamFactory = DefaultDataSource.Factory(context, httpFactory)
+        // C-6: the disk cache is for progressive VOD ONLY. Caching a
+        // live HLS playlist (CacheDataSource + NoOpCacheEvictor used
+        // to cache it forever) freezes live playback on stale
+        // segments — live/HLS goes through the upstream factory
+        // directly, uncached.
+        val dataSourceFactory: DataSource.Factory = if (useCache) {
+            CacheDataSource.Factory()
+                .setCache(obtainCache())
+                .setUpstreamDataSourceFactory(upstreamFactory)
+                .setFlags(CacheDataSource.FLAG_IGNORE_CACHE_ON_ERROR)
+        } else {
+            upstreamFactory
+        }
+        val mediaSourceFactory = DefaultMediaSourceFactory(dataSourceFactory)
         // Gain stage (plan §29, P0): volume boost to 200%. ExoPlayer's
         // own volume is clamped to 1.0, so the extra gain is applied by
         // an audio processor in the renderers factory — the same
@@ -148,7 +231,7 @@ class ExoEngine(private val context: Context) : IPlayerEngine {
             .build()
             .apply {
                 addListener(exoListener)
-            }
+            } to dataSourceFactory
     }
 
     /** 16-bit PCM gain processor: multiplies samples, clamps to int16. */
@@ -189,6 +272,7 @@ class ExoEngine(private val context: Context) : IPlayerEngine {
 
     private val exoListener = object : Player.Listener {
         override fun onPlaybackStateChanged(state: Int) {
+            if (released) return
             val s = when (state) {
                 Player.STATE_IDLE -> EngineState.Idle
                 Player.STATE_BUFFERING -> EngineState.Buffering
@@ -197,10 +281,15 @@ class ExoEngine(private val context: Context) : IPlayerEngine {
                 else -> return
             }
             _state.value = s
-            if (state == Player.STATE_READY) publishTracks()
+            if (state == Player.STATE_READY) {
+                // P2: a successful play re-arms the one-shot HLS retry.
+                pendingHlsFallback = false
+                publishTracks()
+            }
         }
 
         override fun onIsPlayingChanged(isPlaying: Boolean) {
+            if (released) return
             _state.value = if (isPlaying) EngineState.Playing else {
                 if (player?.playbackState == Player.STATE_ENDED) EngineState.Ended
                 else EngineState.Paused
@@ -208,24 +297,58 @@ class ExoEngine(private val context: Context) : IPlayerEngine {
         }
 
         override fun onPlayerError(error: PlaybackException) {
+            if (released) return
+            // P2 — one-shot HLS retry (Prysm): Media3 returns
+            // ERROR_CODE_IO_UNSPECIFIED when a wrongly-typed source
+            // tries to read an HLS stream as progressive. If the
+            // MIME was unknown (null) and the URL looks like IPTV,
+            // re-prepare ONCE with HLS forced. A second failure
+            // reaches the user (no loop — the flag is already set).
+            val source = currentSource
+            if (!pendingHlsFallback &&
+                error.errorCode == PlaybackException.ERROR_CODE_IO_UNSPECIFIED &&
+                source != null &&
+                StreamMime.getStreamMimeType(source.uri) == null &&
+                StreamMime.looksLikeIptv(source.uri)
+            ) {
+                pendingHlsFallback = true
+                prepare(source, currentStartPositionMs, forceHls = true)
+                return
+            }
+            pendingHlsFallback = false
             val cls = classify(error)
             _state.value = EngineState.Error(cls, error.message ?: "ExoPlayer error")
             _events.tryEmit(EngineEvent.Error(cls, error.message ?: "ExoPlayer error"))
         }
 
-        override fun onTracksChanged(tracks: Tracks) = publishTracks()
+        override fun onTracksChanged(tracks: Tracks) {
+            if (released) return
+            publishTracks()
+        }
 
         override fun onVideoSizeChanged(size: androidx.media3.common.VideoSize) {
+            if (released) return
             _events.tryEmit(EngineEvent.VideoSize(size.width, size.height))
         }
     }
 
     private fun classify(e: PlaybackException): PlaybackError {
+        // M1: a missing file/URL is NOT a network error (no retry or
+        // switch can help), and HTTP 404/401/403 are distinguished
+        // from a generic network failure via the response code.
+        val httpCode = httpResponseCode(e)
+        if (httpCode != null) {
+            return when (httpCode) {
+                404 -> PlaybackError.SOURCE_NOT_FOUND
+                401, 403 -> PlaybackError.UNKNOWN
+                else -> PlaybackError.NETWORK
+            }
+        }
         return when (e.errorCode) {
             PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED,
             PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT,
-            PlaybackException.ERROR_CODE_IO_BAD_HTTP_STATUS,
-            PlaybackException.ERROR_CODE_IO_FILE_NOT_FOUND -> PlaybackError.NETWORK
+            PlaybackException.ERROR_CODE_IO_BAD_HTTP_STATUS -> PlaybackError.NETWORK
+            PlaybackException.ERROR_CODE_IO_FILE_NOT_FOUND -> PlaybackError.SOURCE_NOT_FOUND
             PlaybackException.ERROR_CODE_IO_NO_PERMISSION,
             PlaybackException.ERROR_CODE_PARSING_CONTAINER_MALFORMED,
             PlaybackException.ERROR_CODE_PARSING_MANIFEST_MALFORMED -> PlaybackError.CORRUPT_FILE
@@ -242,10 +365,23 @@ class ExoEngine(private val context: Context) : IPlayerEngine {
         }
     }
 
+    /** HTTP response code from the cause chain, if any. */
+    private fun httpResponseCode(e: PlaybackException): Int? {
+        var cause: Throwable? = e.cause
+        while (cause != null) {
+            if (cause is HttpDataSource.InvalidResponseCodeException) {
+                return cause.responseCode
+            }
+            cause = cause.cause
+        }
+        return null
+    }
+
     private var lastAudioTracks: List<TrackInfo> = emptyList()
     private var lastSubtitleTracks: List<TrackInfo> = emptyList()
 
     private fun publishTracks() {
+        if (released) return
         val p = player ?: return
         val audio = mutableListOf<TrackInfo>()
         val subs = mutableListOf<TrackInfo>()
@@ -273,12 +409,34 @@ class ExoEngine(private val context: Context) : IPlayerEngine {
     }
 
     override fun prepare(source: PlaySource, startPositionMs: Long) {
+        prepare(source, startPositionMs, forceHls = false)
+    }
+
+    /** [forceHls] is the P2 retry: MIME forced to HLS, once. */
+    fun prepare(source: PlaySource, startPositionMs: Long, forceHls: Boolean) {
+        // P5: never (re)build on a released engine — release()
+        // cancels the coroutine scope, so a re-prepare here would
+        // build a player with a dead position loop. The controller
+        // always creates a fresh engine per switch.
+        if (released) return
         releasePlayer()
         _state.value = EngineState.Preparing
+        currentSource = source
+        currentStartPositionMs = startPositionMs
+        if (!forceHls) pendingHlsFallback = false
         pendingSubtitleUri = source.subtitleUri
+        // P1/C-5 — explicit MIME on the MAIN MediaItem (never rely on
+        // Media3 inferring the type from the path extension: an
+        // extension-less IPTV URL such as get.php?...&output=m3u8
+        // was classified "progressive" and failed). The stored
+        // mimeType wins; else StreamMime's extension + heuristics;
+        // unknown stays null (never forced) — P2 covers that case.
+        val mime = source.mimeType
+            ?: StreamMime.getStreamMimeType(source.uri, forceHls = forceHls)
         val builder = MediaItem.Builder()
             .setUri(Uri.parse(source.uri))
             .setMediaId(source.id)
+        if (mime != null) builder.setMimeType(mime)
         if (source.isLive) {
             // Stability before latency (technique 21) + catch-up 1.02-1.04x.
             builder.setLiveConfiguration(
@@ -291,20 +449,26 @@ class ExoEngine(private val context: Context) : IPlayerEngine {
         }
         // External subtitles (SRT/ASS/VTT beside the video or chosen by user).
         source.subtitleUri?.let { subUri ->
-            val mime = when {
+            val subMime = when {
                 subUri.endsWith(".ass", true) || subUri.endsWith(".ssa", true) ->
-                    androidx.media3.common.MimeTypes.TEXT_SSA
-                subUri.endsWith(".vtt", true) -> androidx.media3.common.MimeTypes.TEXT_VTT
-                else -> androidx.media3.common.MimeTypes.APPLICATION_SUBRIP
+                    MimeTypes.TEXT_SSA
+                subUri.endsWith(".vtt", true) -> MimeTypes.TEXT_VTT
+                else -> MimeTypes.APPLICATION_SUBRIP
             }
             val sub = MediaItem.SubtitleConfiguration.Builder(Uri.parse(subUri))
-                .setMimeType(mime)
+                .setMimeType(subMime)
                 .setLanguage("und")
                 .setSelectionFlags(C.SELECTION_FLAG_DEFAULT)
                 .build()
             builder.setSubtitleConfigurations(listOf(sub))
         }
         // Widevine DRM (licensed content only — never Netflix).
+        // P7: HLS AES-128 (#EXT-X-KEY:METHOD=AES-128) is NATIVE HLS
+        // whole-segment encryption — ExoPlayer decrypts it directly
+        // through the same DataSource (same headers/UA). It is NEVER
+        // configured as DRM here: only an explicit drmLicenseUrl on
+        // the PlaySource creates a DrmConfiguration. SAMPLE-AES /
+        // SAMPLE-AES-CTR (real DRM) would arrive the same way.
         source.drmLicenseUrl?.let { licenseUrl ->
             builder.setDrmConfiguration(
                 MediaItem.DrmConfiguration.Builder(C.WIDEVINE_UUID)
@@ -312,10 +476,30 @@ class ExoEngine(private val context: Context) : IPlayerEngine {
                     .build()
             )
         }
-        val p = buildPlayer(source.headers)
+        val item = builder.build()
+        // C-6: cache progressive VOD only — never live/HLS/DASH.
+        val useCache = !source.isLive &&
+            !StreamMime.isHlsMime(mime) && !StreamMime.isDashMime(mime)
+        val (p, dataSourceFactory) = buildPlayer(source.headers, useCache)
         player = p
         surfaceView?.let { p.setVideoSurfaceView(it) }
-        p.setMediaItem(builder.build(), startPositionMs)
+        // C-5: build the HLS / DASH source EXPLICITLY (not via the
+        // default factory's inference). With external subtitles the
+        // DefaultMediaSourceFactory is used instead — it merges the
+        // subtitle track, which the explicit factories do not.
+        val mediaSource: MediaSource = if (source.subtitleUri == null) {
+            when {
+                StreamMime.isHlsMime(mime) ->
+                    HlsMediaSource.Factory(dataSourceFactory).createMediaSource(item)
+                StreamMime.isDashMime(mime) ->
+                    DashMediaSource.Factory(dataSourceFactory).createMediaSource(item)
+                else ->
+                    DefaultMediaSourceFactory(dataSourceFactory).createMediaSource(item)
+            }
+        } else {
+            DefaultMediaSourceFactory(dataSourceFactory).createMediaSource(item)
+        }
+        p.setMediaSource(mediaSource, startPositionMs)
         p.prepare()
         p.playWhenReady = true
         // Apply the pending speed/volume (set before prepare).
@@ -338,11 +522,14 @@ class ExoEngine(private val context: Context) : IPlayerEngine {
     }
 
     private fun startPositionLoop() {
-        if (positionJobLaunched) return
-        positionJobLaunched = true
-        scope.launch {
+        // C-10: the old loop ran FOREVER after release() (the
+        // `positionJobLaunched` flag was never reset and the scope
+        // was never cancelled). The Job is now kept and cancelled
+        // in release().
+        if (positionJob?.isActive == true) return
+        positionJob = scope.launch {
             var lastPos = -1L
-            while (isActive) {
+            while (isActive && !released) {
                 delay(500)
                 val p = player ?: continue
                 val pos = p.currentPosition
@@ -371,13 +558,23 @@ class ExoEngine(private val context: Context) : IPlayerEngine {
     }
 
     override fun release() {
+        // P5: released=true FIRST, so every in-flight callback
+        // drops out; then the same teardown as before.
+        if (released) return
+        released = true
+        try { positionJob?.cancel() } catch (_: Throwable) {}
+        positionJob = null
         releasePlayer()
+        // G2: release the disk cache so the NEXT engine can create
+        // its own SimpleCache on the same folder.
+        releaseCache()
+        try { scope.cancel() } catch (_: Throwable) {}
         _state.value = EngineState.Released
     }
 
     private fun releasePlayer() {
-        try { player?.removeListener(exoListener) } catch (_: Exception) {}
-        try { player?.release() } catch (_: Exception) {}
+        try { player?.removeListener(exoListener) } catch (_: Throwable) {}
+        try { player?.release() } catch (_: Throwable) {}
         player = null
     }
 

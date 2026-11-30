@@ -326,4 +326,9 @@
     <!-- Update -->
     <string name="update_download">Télécharger</string>
     <string name="update_later">Plus tard</string>
+    <string name="update_confirm_title">Installer la mise à jour %1$s ?</string>
+    <string name="update_confirm_message">La mise à jour %1$s a été téléchargée et vérifiée (même signature que l\'application installée). Installer maintenant ?</string>
+    <string name="update_install">Installer</string>
+    <string name="update_signature_failed">Mise à jour refusée : signature différente de l\'application installée.</string>
+    <string name="report_failed">Rapport non envoyé — réessayez plus tard.</string>
 </resources>

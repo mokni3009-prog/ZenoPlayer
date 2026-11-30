@@ -81,8 +81,8 @@ object SelfTest {
         // 3 — Room database opens.
         checks += try {
             val db = AppDatabase.get(context)
-            db.libraryDao().all()
-            Check("db", "Base de données", Status.PASS, "Ouverte")
+            val count = db.libraryDao().countAll()
+            Check("db", "Base de données", Status.PASS, "Ouverte ($count entrée(s))")
         } catch (e: Exception) {
             Check("db", "Base de données", Status.FAIL, e.message ?: "Erreur")
         }
@@ -193,32 +193,81 @@ object SelfTest {
             Check("update", "Serveur de mise à jour", Status.FAIL, e.message ?: "Erreur")
         }
 
-        // 10 — Error reporter endpoint reachable.
+        // 10 — Error reporter: LOCAL validation only (v1.0.2, §22).
+        // The old check did GET /reports?key=test and called ANY
+        // HTTP answer a PASS — including 401/403 — without ever
+        // proving a report could be built or queued. Now: the
+        // payload must carry the exact server-contract fields, AND
+        // a self-test report must actually enter the disk queue.
+        // No network is involved in this check at all.
         checks += try {
-            val req = Request.Builder()
-                .url("https://zeno-crash-reporter.streammaster.workers.dev/reports?key=test&limit=1")
-                .build()
-            http.newCall(req).execute().use { resp ->
-                // Any HTTP response (even 401/403) proves the endpoint is up.
-                Check("reporter", "Rapports d'erreurs", Status.PASS, "HTTP ${resp.code}")
+            if (!com.zenoplayer.app.report.ErrorReporter.reportingEnabled()) {
+                Check(
+                    "reporter", "Rapports d'erreurs", Status.SKIP,
+                    "Rapports désactivés dans les paramètres"
+                )
+            } else {
+                val payload = com.zenoplayer.app.report.ErrorReporter.buildPayload(
+                    context, "self-test", "Self-test: reporter check",
+                    null, mapOf("check" to "reporter")
+                )
+                val fieldsOk = payload != null &&
+                    payload.optString("type") == "self-test" &&
+                    payload.optString("message").isNotBlank() &&
+                    payload.optString("app_version").isNotBlank() &&
+                    payload.optInt("version_code", 0) > 0 &&
+                    payload.optString("device_model").isNotBlank() &&
+                    payload.optString("device_brand").isNotBlank() &&
+                    payload.optString("android_version").isNotBlank() &&
+                    payload.optInt("sdk_int", 0) > 0 &&
+                    payload.optJSONObject("context")
+                        ?.optString("app") == "zeno-player"
+                val enqueued = if (fieldsOk) {
+                    com.zenoplayer.app.report.ErrorReporter.enqueueReport(
+                        context, "self-test",
+                        "Self-test: reporter check OK",
+                        extra = mapOf("check" to "reporter")
+                    )
+                } else {
+                    false
+                }
+                if (fieldsOk && enqueued) {
+                    Check("reporter", "Rapports d'erreurs", Status.PASS, "Payload valide, en file d'attente")
+                } else {
+                    Check(
+                        "reporter", "Rapports d'erreurs", Status.FAIL,
+                        if (!fieldsOk) "Payload incomplet" else "Enqueue échoué"
+                    )
+                }
             }
         } catch (e: Exception) {
             Check("reporter", "Rapports d'erreurs", Status.FAIL, e.message ?: "Erreur")
         }
 
-        // 11 — Playback pipeline: prepare a local silent test is not
-        // possible without a file, so verify the router + controller
-        // wiring instead (engine choice + snapshot round-trip).
+        // 11 — Playback pipeline, HONEST (v1.0.2, §22): the old check
+        // claimed PASS with a fake URI (file:///tmp/selftest.mp4)
+        // that was never played. Now: the router decision for a real
+        // HLS URL + MIME detection + an actual engine instance
+        // created and released — and the detail says plainly that no
+        // playback was performed.
         checks += try {
             val source = PlaySource(
-                id = "selftest", uri = "file:///tmp/selftest.mp4",
-                title = "Self-test", isLive = false
+                id = "selftest", uri = "http://example.com/live.m3u8",
+                title = "Self-test", isLive = true,
+                mimeType = com.zenoplayer.app.player.StreamMime
+                    .getStreamMimeType("http://example.com/live.m3u8")
             )
             val router = com.zenoplayer.app.player.EngineRouter
                 .firstEngine(source, com.zenoplayer.app.player.EngineRouter.Mode.AUTO, EngineId.EXO)
+            val mimeOk = source.mimeType ==
+                com.zenoplayer.app.player.StreamMime.HLS_MIME
+            val eng = ExoEngine(context)
+            eng.release()
             Check(
-                "pipeline", "Chaîne de lecture", Status.PASS,
-                "Moteur choisi : ${router.name}"
+                "pipeline", "Chaîne de lecture",
+                if (router == EngineId.EXO && mimeOk) Status.PASS else Status.FAIL,
+                "Moteur choisi : ${router.name}, MIME HLS détecté, " +
+                    "instance créée (sans lecture)"
             )
         } catch (e: Exception) {
             Check("pipeline", "Chaîne de lecture", Status.FAIL, e.message ?: "Erreur")

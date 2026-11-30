@@ -6,9 +6,14 @@ import android.media.AudioFocusRequest
 import android.media.AudioManager
 import android.media.session.MediaSession
 import android.media.session.PlaybackState
+import android.os.Build
 import android.os.PowerManager
+import android.util.Log
 import android.view.SurfaceView
+import androidx.media3.common.C
 import com.zenoplayer.app.Prefs
+import com.zenoplayer.app.report.ErrorReporter
+import com.zenoplayer.app.sources.HlsProbe
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -18,6 +23,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 
 /**
  * PlayerController — the single brain of playback (plan §3, §4, §7, §9, §10).
@@ -75,7 +81,15 @@ class PlayerController(private val context: Context) {
         context.getSystemService(Context.POWER_SERVICE) as PowerManager
     private var wakeLock: PowerManager.WakeLock? = null
     private var audioFocusRequest: AudioFocusRequest? = null
+    /** Legacy (< API 26) audio-focus listener (G5: minSdk 23). */
+    private var audioFocusListener: AudioManager.OnAudioFocusChangeListener? = null
     private var mediaSession: MediaSession? = null
+
+    /** P6: a finite, positive duration under 10 h means VOD, even
+     *  when the source claimed live (Prysm AdvancedVideoPlayer). */
+    companion object {
+        const val MAX_VOD_DURATION_MS = 10L * 60 * 60 * 1000
+    }
 
     val stability = StabilityManager(context)
 
@@ -99,6 +113,38 @@ class PlayerController(private val context: Context) {
     private var eventJob: kotlinx.coroutines.Job? = null
     private var stateJob: kotlinx.coroutines.Job? = null
     private var networkJob: kotlinx.coroutines.Job? = null
+    /** Last engine error class (enum name only — never a message
+     *  that could carry a URL) for the GiveUp report (§20). */
+    private var lastFailureReason: String? = null
+    /** Exact HLS-probe failure, if any (C-8) — technical only. */
+    private var lastProbeFailure: String? = null
+    /** GiveUp is reported once per item (§20). */
+    private var giveupReportedForItem: String? = null
+    /** Play generation: guards the async probe/start against a
+     *  newer play() superseding it. */
+    private var playGeneration = 0L
+
+    /** Last playback phase (§19), mirrored to ErrorReporter. */
+    @Volatile
+    var lastPhase: String = "idle"
+        private set
+
+    private fun setPhase(phase: String) {
+        lastPhase = phase
+        ErrorReporter.setPhase(phase)
+    }
+
+    private fun logLocal(tag: String, message: String) {
+        Log.i("ZenoPlayer", "$tag: $message")
+        scope.launch(Dispatchers.IO) {
+            try {
+                com.zenoplayer.app.data.DeviceStorage.writeLog(
+                    context, tag, message
+                )
+            } catch (_: Exception) {
+            }
+        }
+    }
 
     init {
         // Network class changes feed the coordinator: OFFLINE defers
@@ -106,12 +152,18 @@ class PlayerController(private val context: Context) {
         // deferred retry. Ignored while idle (no item playing).
         networkJob = scope.launch {
             stability.networkClass.collect { cls ->
+                ErrorReporter.updatePlaybackContext(network = cls.name)
                 val action = coordinator.onSignal(
                     StabilityCoordinator.Signal.NetworkClassChanged(cls)
                 )
                 executeStabilityAction(action)
             }
         }
+        // G3 FIX (v1.0.2): StabilityManager.start() was NEVER called
+        // — network monitoring was completely dead (no callback, the
+        // network class stayed FAST forever). Started here, stopped
+        // in release().
+        stability.start()
     }
 
     var onRequestNextEpisode: (() -> Unit)? = null
@@ -135,6 +187,9 @@ class PlayerController(private val context: Context) {
         val first = stability.stickyEngine
             ?: EngineRouter.firstEngine(source, mode, EngineId.EXO)
         currentSource = source
+        lastFailureReason = null
+        lastProbeFailure = null
+        giveupReportedForItem = null
         snapshot = PlaybackSnapshot(
             positionMs = startPositionMs,
             wasPlaying = true,
@@ -151,15 +206,71 @@ class PlayerController(private val context: Context) {
             title = source.title, isLive = source.isLive, engine = first,
             durationMs = 0L, positionMs = startPositionMs
         )
-        startEngine(first, source, startPositionMs)
+        setPhase("preparing")
+        ErrorReporter.updatePlaybackContext(
+            engine = first.name, isLive = source.isLive, positionSec = startPositionMs / 1000
+        )
+        // Previous-session marker (§16a): present at the next start
+        // iff this session ends while playback is active.
+        ErrorReporter.markPlaybackSessionActive(context, first.name, source.isLive)
         ensureMediaSession()
         requestAudioFocus()
         acquireWakeLock()
-        stability.startWatchdog(
-            isPlaying = { engine?.isPlaying() == true },
-            positionMs = { engine?.currentPositionMs() ?: 0L }
-        ) { onFreeze() }
+        // C-8: the HLS pre-check runs BEFORE prepare() — but only for
+        // http(s) sources that look like HLS/live, and capped at 4 s
+        // (an inconclusive probe never blocks playback: the engine
+        // decides). A DEFINITIVE source failure fails fast with the
+        // exact reason instead of burning retry + switch budget.
+        val gen = ++playGeneration
+        scope.launch {
+            val effectiveStart = if (source.isLive && startPositionMs == 0L) {
+                C.TIME_UNSET // live edge, not the DVR window start
+            } else {
+                startPositionMs
+            }
+            val probeFailure = probeHlsIfNeeded(source)
+            if (gen != playGeneration) return@launch // superseded
+            if (probeFailure != null) {
+                lastProbeFailure = probeFailure
+                setPhase("idle")
+                _events.tryEmit(UiEvent.Error(getProbeErrorText(probeFailure)))
+                logLocal("hls-probe", "Source failure before prepare: $probeFailure")
+                return@launch
+            }
+            startEngine(first, source, effectiveStart)
+            stability.startWatchdog(
+                isPlaying = { engine?.isPlaying() == true },
+                positionMs = { engine?.currentPositionMs() ?: 0L }
+            ) { onFreeze() }
+        }
     }
+
+    /** HLS probe for http(s) HLS-looking sources only. Returns the
+     *  exact failure reason, or null to proceed. Never throws. */
+    private suspend fun probeHlsIfNeeded(source: PlaySource): String? {
+        val uri = source.uri
+        if (!uri.startsWith("http://", ignoreCase = true) &&
+            !uri.startsWith("https://", ignoreCase = true)
+        ) {
+            return null
+        }
+        val mime = source.mimeType ?: StreamMime.getStreamMimeType(uri)
+        val looksHls = StreamMime.isHlsMime(mime) || source.isLive ||
+            StreamMime.looksLikeIptv(uri)
+        if (!looksHls) return null
+        return withTimeoutOrNull(4_000) {
+            when (val r = HlsProbe.probe(uri, source.headers)) {
+                is HlsProbe.ProbeResult.SourceFailure -> r.reason
+                else -> null
+            }
+        }
+    }
+
+    /** Honest, technical error text for a probe failure (no URL). */
+    private fun getProbeErrorText(reason: String): String =
+        context.getString(
+            com.zenoplayer.app.R.string.error_play
+        ) + " ($reason)"
 
     private fun createEngine(id: EngineId): IPlayerEngine {
         return when (id) {
@@ -174,11 +285,14 @@ class PlayerController(private val context: Context) {
         val eng = createEngine(id)
         engine = eng
         eng.setQualityPolicy(QualityPolicy())
+        // H3: buffer profiles are WIRED (network class → engine).
+        eng.setBufferProfile(stability.bufferProfile())
         eng.attachSurface(surfaceView)
         eng.setSpeed(snapshot.speed)
         eng.setVolume(snapshot.volume)
         _uiState.value = _uiState.value.copy(engine = id)
         _events.tryEmit(UiEvent.EngineChanged(id))
+        ErrorReporter.updatePlaybackContext(engine = id.name)
         eng.prepare(source, positionMs)
         observeEngine(eng)
         armPrepareTimeout(source, id)
@@ -191,9 +305,23 @@ class PlayerController(private val context: Context) {
             eng.events.collect { ev ->
                 when (ev) {
                     is EngineEvent.Position -> {
+                        // P6: correct Live/VOD by duration — a finite,
+                        // positive duration under 10 h is VOD even
+                        // when the source claimed live.
+                        val effectiveLive =
+                            if (ev.durationMs > 0 && ev.durationMs < MAX_VOD_DURATION_MS) {
+                                false
+                            } else {
+                                currentSource?.isLive == true
+                            }
                         _uiState.value = _uiState.value.copy(
                             positionMs = ev.positionMs,
-                            durationMs = ev.durationMs
+                            durationMs = ev.durationMs,
+                            isLive = effectiveLive
+                        )
+                        ErrorReporter.updatePlaybackContext(
+                            isLive = effectiveLive,
+                            positionSec = ev.positionMs / 1000
                         )
                         checkAutoSkip(ev.positionMs)
                     }
@@ -219,6 +347,12 @@ class PlayerController(private val context: Context) {
         scope.launch {
             eng.state.collect { st ->
                 _uiState.value = _uiState.value.copy(engineState = st)
+                when (st) {
+                    is EngineState.Playing -> setPhase("playing")
+                    is EngineState.Paused -> setPhase("paused")
+                    is EngineState.Buffering -> setPhase("preparing")
+                    else -> {}
+                }
                 if (st is EngineState.Error) onEngineError(st.error, st.message)
                 if (st is EngineState.Ended) onPlaybackEnded()
             }
@@ -327,6 +461,9 @@ class PlayerController(private val context: Context) {
         // The same failure arrives twice (engine event AND engine
         // state) — the coordinator coalesces the second copy into the
         // in-flight action, so the retry budget is never counted twice.
+        // The error CLASS (enum name only) is kept for the GiveUp
+        // report — never the message, which can carry a URL.
+        lastFailureReason = error.name
         val action = coordinator.onSignal(
             StabilityCoordinator.Signal.EngineError(error, message)
         )
@@ -341,6 +478,8 @@ class PlayerController(private val context: Context) {
      */
     private fun executeStabilityAction(action: StabilityCoordinator.Action) {
         val source = currentSource ?: return
+        // §19: the last stability action rides in every report.
+        ErrorReporter.updatePlaybackContext(lastAction = action.describe())
         when (action) {
             is StabilityCoordinator.Action.RetrySameEngine -> {
                 scope.launch {
@@ -348,23 +487,57 @@ class PlayerController(private val context: Context) {
                     // The user may have acted meanwhile — a dead token
                     // means the retry is dropped (rule 1).
                     if (!coordinator.isCurrent(action.token)) return@launch
-                    val pos = engine?.currentPositionMs() ?: snapshot.positionMs
+                    // C-9/H4: at the live edge, resume from the live
+                    // edge (TIME_UNSET), never from a stored position.
+                    val pos = if (action.atLiveEdge) C.TIME_UNSET
+                    else engine?.currentPositionMs() ?: snapshot.positionMs
                     // Rule 10: a recovery re-prepare re-arms auto-skip.
                     introSkipped = false
                     outroHandled = false
-                    engine?.prepare(source, pos)
+                    // H5 — layer-2 recovery: a NEW session (full
+                    // release + new engine instance), a RE-RESOLVED
+                    // URL (fresh HLS probe, best-effort) and
+                    // RE-APPLIED headers (re-auth) — not a re-prepare
+                    // on the same tired engine/session.
+                    if (source.uri.startsWith("http", ignoreCase = true)) {
+                        val probe = withTimeoutOrNull(4_000) {
+                            HlsProbe.probe(source.uri, source.headers)
+                        }
+                        if (probe is HlsProbe.ProbeResult.SourceFailure) {
+                            // Definitive: the URL itself is dead — a
+                            // re-prepare cannot help. Give up now with
+                            // the exact reason (no budget burned).
+                            lastProbeFailure = probe.reason
+                            coordinator.resolveAction(action.token)
+                            giveUp(source)
+                            return@launch
+                        }
+                    }
+                    setPhase("preparing")
+                    startEngine(currentEngineId, source, pos)
                     coordinator.resolveAction(action.token)
                 }
             }
             is StabilityCoordinator.Action.SwitchEngine -> {
+                // C-9/H4: live switches resume at the live edge.
+                val pos = if (action.atLiveEdge) C.TIME_UNSET
+                else engine?.currentPositionMs() ?: snapshot.positionMs
                 snapshot = snapshot.copy(
-                    positionMs = engine?.currentPositionMs() ?: snapshot.positionMs,
+                    positionMs = if (action.atLiveEdge) 0L else pos,
                     wasPlaying = true
                 )
                 stability.markEngineWin(action.next)
                 introSkipped = false
                 outroHandled = false
-                startEngine(action.next, source, snapshot.positionMs)
+                // §20: a switch is NORMAL behaviour — no report, a
+                // local-log line only.
+                logLocal(
+                    "engine-switch",
+                    "Switch ${currentEngineId.name} -> ${action.next.name} " +
+                        "(reason=${lastFailureReason ?: "unknown"})"
+                )
+                setPhase("switching")
+                startEngine(action.next, source, pos)
                 coordinator.resolveAction(action.token)
             }
             is StabilityCoordinator.Action.DeferUntilNetwork -> {
@@ -373,15 +546,38 @@ class PlayerController(private val context: Context) {
             }
             is StabilityCoordinator.Action.GiveUp -> {
                 coordinator.resolveAction(action.token)
-                stop()
-                _events.tryEmit(
-                    UiEvent.Error(context.getString(com.zenoplayer.app.R.string.error_play))
-                )
+                giveUp(source)
             }
             is StabilityCoordinator.Action.None -> {
                 // Coalesced duplicate, user won, or nothing to do.
             }
         }
+    }
+
+    /**
+     * §20: terminal failure — stop, show the honest error, and send
+     * ONE `playback-giveup` report per item (technical context only:
+     * engine, error class, probe reason, phase, memory — never a
+     * URL, title or file name).
+     */
+    private fun giveUp(source: PlaySource) {
+        if (giveupReportedForItem != source.id) {
+            giveupReportedForItem = source.id
+            val extra = mutableMapOf(
+                "engine" to currentEngineId.name,
+                "error" to (lastFailureReason ?: "UNKNOWN")
+            )
+            lastProbeFailure?.let { extra["probeFailure"] = it }
+            ErrorReporter.report(
+                context, "playback-giveup",
+                "Playback failed after all retries and engine switch",
+                extra = extra
+            )
+        }
+        stop()
+        _events.tryEmit(
+            UiEvent.Error(context.getString(com.zenoplayer.app.R.string.error_play))
+        )
     }
 
     private fun restoreTrackSelection() {
@@ -414,12 +610,14 @@ class PlayerController(private val context: Context) {
             positionMs = engine?.currentPositionMs() ?: snapshot.positionMs,
             wasPlaying = false
         )
+        setPhase("paused")
         engine?.pause()
     }
 
     fun seekTo(positionMs: Long) {
         // Manual seek beats any pending automatic action (rule 1).
         coordinator.onSignal(StabilityCoordinator.Signal.UserSeek)
+        setPhase("seeking")
         engine?.seekTo(positionMs)
         introSkipped = true // manual seek cancels the intro jump
     }
@@ -481,11 +679,15 @@ class PlayerController(private val context: Context) {
         // and resets the once-per-item automatic budget.
         coordinator.onSignal(StabilityCoordinator.Signal.UserSwitchEngine)
         coordinator.setCurrentEngine(id)
+        // Live switches resume at the live edge (C-9/H4).
+        val pos = if (source.isLive) C.TIME_UNSET
+        else engine?.currentPositionMs() ?: snapshot.positionMs
         snapshot = snapshot.copy(
-            positionMs = engine?.currentPositionMs() ?: snapshot.positionMs,
+            positionMs = if (source.isLive) 0L else pos,
             wasPlaying = engine?.isPlaying() == true
         )
-        startEngine(id, source, snapshot.positionMs)
+        setPhase("switching")
+        startEngine(id, source, pos)
         _events.tryEmit(
             UiEvent.Toast(
                 context.getString(
@@ -497,13 +699,18 @@ class PlayerController(private val context: Context) {
     }
 
     fun stop() {
+        // Invalidate any pending async play()/probe launch.
+        playGeneration++
         prepareTimeoutJob?.cancel()
         eventJob?.cancel()
         stateJob?.cancel()
+        stability.stopWatchdog()
         coordinator.stop()
         releaseCurrentEngine()
         abandonAudioFocus()
         releaseWakeLock()
+        ErrorReporter.clearPlaybackSessionMarker(context)
+        setPhase("idle")
         _uiState.value = _uiState.value.copy(engineState = EngineState.Idle)
     }
 
@@ -526,30 +733,51 @@ class PlayerController(private val context: Context) {
     // ------------------------------------------------------------------
 
     private fun requestAudioFocus() {
-        val attrs = AudioAttributes.Builder()
-            .setUsage(AudioAttributes.USAGE_MEDIA)
-            .setContentType(AudioAttributes.CONTENT_TYPE_MOVIE)
-            .build()
-        val req = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
-            .setAudioAttributes(attrs)
-            .setOnAudioFocusChangeListener { change ->
-                when (change) {
-                    AudioManager.AUDIOFOCUS_LOSS -> pause()
-                    AudioManager.AUDIOFOCUS_LOSS_TRANSIENT -> pause()
-                    AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK ->
-                        engine?.setVolume(snapshot.volume * 0.3f)
-                    AudioManager.AUDIOFOCUS_GAIN ->
-                        engine?.setVolume(snapshot.volume)
-                }
+        // G5: AudioFocusRequest needs API 26. Below 26 the legacy
+        // requestAudioFocus(listener, stream, gain) is used instead.
+        val onChange = AudioManager.OnAudioFocusChangeListener { change ->
+            when (change) {
+                AudioManager.AUDIOFOCUS_LOSS -> pause()
+                AudioManager.AUDIOFOCUS_LOSS_TRANSIENT -> pause()
+                AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK ->
+                    engine?.setVolume(snapshot.volume * 0.3f)
+                AudioManager.AUDIOFOCUS_GAIN ->
+                    engine?.setVolume(snapshot.volume)
             }
-            .build()
-        audioFocusRequest = req
-        audioManager.requestAudioFocus(req)
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            val attrs = AudioAttributes.Builder()
+                .setUsage(AudioAttributes.USAGE_MEDIA)
+                .setContentType(AudioAttributes.CONTENT_TYPE_MOVIE)
+                .build()
+            val req = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
+                .setAudioAttributes(attrs)
+                .setOnAudioFocusChangeListener(onChange)
+                .build()
+            audioFocusRequest = req
+            audioFocusListener = null
+            audioManager.requestAudioFocus(req)
+        } else {
+            audioFocusListener = onChange
+            audioFocusRequest = null
+            @Suppress("DEPRECATION")
+            audioManager.requestAudioFocus(
+                onChange, AudioManager.STREAM_MUSIC, AudioManager.AUDIOFOCUS_GAIN
+            )
+        }
     }
 
     private fun abandonAudioFocus() {
-        audioFocusRequest?.let { audioManager.abandonAudioFocusRequest(it) }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            audioFocusRequest?.let { audioManager.abandonAudioFocusRequest(it) }
+        } else {
+            audioFocusListener?.let {
+                @Suppress("DEPRECATION")
+                audioManager.abandonAudioFocus(it)
+            }
+        }
         audioFocusRequest = null
+        audioFocusListener = null
     }
 
     private fun acquireWakeLock() {

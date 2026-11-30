@@ -14,6 +14,7 @@ import androidx.core.app.NotificationCompat
 import com.zenoplayer.app.R
 import com.zenoplayer.app.ZenoPlayerApp
 import com.zenoplayer.app.player.EngineState
+import com.zenoplayer.app.report.ErrorReporter
 import com.zenoplayer.app.ui.PlayerActivity
 
 /**
@@ -55,6 +56,21 @@ class PlaybackService : Service() {
         super.onCreate()
         createChannel()
         startForeground(NOTIF_ID, buildNotification())
+        // §16a: playback-session marker — present at the next start
+        // iff this session ends while playback is active (crash /
+        // kill). Technical context only (engine, live/VOD). The
+        // controller also marks on play() and clears on stop(); the
+        // service mirrors it for its own lifecycle.
+        val state = controller.uiState.value
+        ErrorReporter.markPlaybackSessionActive(
+            this, state.engine.name, state.isLive
+        )
+    }
+
+    override fun onDestroy() {
+        // Clean service stop — the session ended normally.
+        ErrorReporter.clearPlaybackSessionMarker(this)
+        super.onDestroy()
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -66,6 +82,7 @@ class PlaybackService : Service() {
             ACTION_BACK -> controller?.seekBy(-10_000)
             ACTION_CLOSE -> {
                 controller?.stop()
+                ErrorReporter.clearPlaybackSessionMarker(this)
                 stopForeground(STOP_FOREGROUND_REMOVE)
                 stopSelf()
                 return START_NOT_STICKY

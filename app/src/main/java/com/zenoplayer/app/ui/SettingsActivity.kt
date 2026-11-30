@@ -125,11 +125,33 @@ class SettingsActivity : FullScreenActivity() {
                     Toast.LENGTH_LONG
                 ).show()
                 val file = UpdateChecker.download(this@SettingsActivity, info.apkUrl) {}
-                if (file != null) UpdateChecker.install(this@SettingsActivity, file)
-                else Toast.makeText(
-                    this@SettingsActivity, R.string.update_download_failed,
-                    Toast.LENGTH_SHORT
-                ).show()
+                if (file == null) {
+                    Toast.makeText(
+                        this@SettingsActivity, R.string.update_download_failed,
+                        Toast.LENGTH_SHORT
+                    ).show()
+                    return@launch
+                }
+                // M11: verify the signature BEFORE any install, then
+                // ask the user to confirm. A mismatched signature
+                // (tampered / wrong-source APK) is refused outright.
+                if (!UpdateChecker.verifyApkSignature(this@SettingsActivity, file)) {
+                    Toast.makeText(
+                        this@SettingsActivity, R.string.update_signature_failed,
+                        Toast.LENGTH_LONG
+                    ).show()
+                    return@launch
+                }
+                androidx.appcompat.app.AlertDialog.Builder(this@SettingsActivity)
+                    .setTitle(getString(R.string.update_confirm_title, info.versionName))
+                    .setMessage(
+                        getString(R.string.update_confirm_message, info.versionName)
+                    )
+                    .setPositiveButton(R.string.update_install) { _, _ ->
+                        UpdateChecker.install(this@SettingsActivity, file)
+                    }
+                    .setNegativeButton(R.string.update_later, null)
+                    .show()
             }
         }
 

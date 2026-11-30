@@ -45,6 +45,8 @@ object EngineRouter {
         if (scheme in VLC_DIRECT_SCHEMES) return EngineId.VLC
         val ext = uri.substringAfterLast('.', "").substringBefore('?')
         if (ext in VLC_DIRECT_EXTENSIONS) return EngineId.VLC
+        // G4: DASH is ExoPlayer-only (media3-exoplayer-dash, v1.0.2).
+        if (ext == "mpd" || StreamMime.isDashMime(source.mimeType)) return EngineId.EXO
         // DRM can only be ExoPlayer (Widevine).
         if (source.drmLicenseUrl != null) return EngineId.EXO
         // Damaged / incomplete local files go straight to VLC.

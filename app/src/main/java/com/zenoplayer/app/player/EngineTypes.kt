@@ -117,6 +117,12 @@ interface IPlayerEngine {
     fun selectSubtitleTrack(id: String?)
     fun attachSurface(surface: Any?)
     fun setQualityPolicy(policy: QualityPolicy)
+
+    /** Buffer profile for the current network (H3 — wired: the
+     *  controller calls this from StabilityManager.bufferProfile()
+     *  before prepare()). Default no-op: engines without adaptive
+     *  buffers ignore it. */
+    fun setBufferProfile(profile: StabilityManager.BufferProfile) {}
     fun currentPositionMs(): Long
     fun durationMs(): Long
     fun bufferedMs(): Long

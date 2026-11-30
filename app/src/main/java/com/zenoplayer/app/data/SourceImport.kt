@@ -75,6 +75,39 @@ object SourceImporter {
 
     // ---------------------------------------------------------------- m3u --
 
+    /**
+     * C-4: peek at the first ~2 KB of a URL before importing it.
+     * Returns true when the content is a SINGLE HLS stream (open it
+     * directly, do NOT import it as a list), false when it is a
+     * channel list, null when the peek itself failed (network…) —
+     * the caller then proceeds with the normal import, which will
+     * report its own failure honestly.
+     */
+    suspend fun peekSingleHls(url: String): Boolean? = withContext(Dispatchers.IO) {
+        try {
+            val req = Request.Builder().url(url)
+                .header("Range", "bytes=0-2047")
+                .build()
+            http.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful && resp.code != 206) return@withContext null
+                val sample = resp.body?.byteStream()?.use { stream ->
+                    val buf = ByteArray(2048)
+                    var read = 0
+                    var n: Int
+                    while (read < 2048 &&
+                        stream.read(buf, read, 2048 - read).also { n = it } != -1
+                    ) {
+                        read += n
+                    }
+                    String(buf.copyOf(read), Charsets.UTF_8)
+                } ?: return@withContext null
+                M3uParser.isSingleHlsStream(sample)
+            }
+        } catch (_: Exception) {
+            null
+        }
+    }
+
     /** m3u/m3u8 list from a URL (streamed — never held whole in memory). */
     suspend fun importM3uUrl(
         name: String, url: String, dao: LibraryDao,
@@ -198,7 +231,13 @@ object SourceImporter {
             sourceId = sourceId,
             seriesId = if (e.kind == ContentKind.SERIES) e.title else null,
             season = null,
-            episode = null
+            episode = null,
+            // P3: per-entry playlist headers ride into the entity so
+            // PlaySource.headers is filled at playback time.
+            headersJson = if (e.headers.isEmpty()) null else
+                org.json.JSONObject().apply {
+                    e.headers.forEach { (k, v) -> put(k, v) }
+                }.toString()
         )
 
     /** Complete XMLTV load: every programme, every channel, full range. */

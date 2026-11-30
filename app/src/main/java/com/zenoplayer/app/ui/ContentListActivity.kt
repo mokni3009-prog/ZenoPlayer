@@ -16,7 +16,6 @@ import com.zenoplayer.app.data.AppDatabase
 import com.zenoplayer.app.data.ContentKind
 import com.zenoplayer.app.data.LibraryItemEntity
 import com.zenoplayer.app.data.MediaStoreRepository
-import com.zenoplayer.app.player.PlaySource
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -70,12 +69,15 @@ class ContentListActivity : FullScreenActivity() {
         titleView.text = getString(R.string.tab_tv)
         list.layoutManager = LinearLayoutManager(this)
         lifecycleScope.launch {
-            val items = withContext(Dispatchers.IO) { dao.all() }
-            val channels = items.count { it.kind == ContentKind.CHANNEL.name }
-            val films = items.count { it.kind == ContentKind.FILM.name }
-            val series = items.filter {
-                it.kind == ContentKind.SERIES.name || it.kind == ContentKind.EPISODE.name
-            }.mapNotNull { it.seriesId }.distinct().size
+            // H14: COUNT queries, not dao.all() — the hub only needs
+            // counts, never the rows.
+            val channels = withContext(Dispatchers.IO) {
+                dao.countByKind(ContentKind.CHANNEL.name)
+            }
+            val films = withContext(Dispatchers.IO) {
+                dao.countByKind(ContentKind.FILM.name)
+            }
+            val series = withContext(Dispatchers.IO) { dao.seriesIds().size }
             val sources = withContext(Dispatchers.IO) { dao.sources() }
             val rows = mutableListOf<LibraryItemEntity>()
             rows += LibraryItemEntity(
@@ -151,7 +153,11 @@ class ContentListActivity : FullScreenActivity() {
         list.layoutManager = LinearLayoutManager(this)
         list.adapter = channelAdapter
         lifecycleScope.launch {
-            val items = withContext(Dispatchers.IO) { dao.all() }
+            // H14: targeted kind queries, not dao.all().
+            val items = withContext(Dispatchers.IO) {
+                dao.byKind(ContentKind.SERIES.name) +
+                    dao.byKind(ContentKind.EPISODE.name)
+            }
             val series = items.filter {
                 it.kind == ContentKind.SERIES.name || it.kind == ContentKind.EPISODE.name
             }.groupBy { it.seriesId ?: it.title }
@@ -241,20 +247,17 @@ class ContentListActivity : FullScreenActivity() {
         if (item.kind == ContentKind.SERIES.name && item.id.startsWith("series-")) {
             // Open the episodes of this series.
             lifecycleScope.launch {
-                val eps = withContext(Dispatchers.IO) { dao.all() }
-                    .filter { it.seriesId == item.seriesId }
-                    .sortedBy { it.episode ?: 0 }
+                val eps = withContext(Dispatchers.IO) {
+                    dao.bySeries(item.seriesId ?: item.id.removePrefix("series-"))
+                }
                 if (eps.isNotEmpty()) openItem(eps.first())
             }
             return
         }
         if (item.uri.isBlank()) return
-        val source = PlaySource(
-            id = item.id, uri = item.uri, title = item.title,
-            isLive = item.kind == ContentKind.CHANNEL.name,
-            seriesId = item.seriesId, season = item.season,
-            episodeIndex = item.episode ?: -1
-        )
+        // C-5: mimeType + headers are filled by the factory (never
+        // emptyMap() anymore).
+        val source = com.zenoplayer.app.player.PlaySourceFactory.fromLibraryItem(item)
         ZenoPlayerApp.controller.play(source)
         startActivity(Intent(this, PlayerActivity::class.java).apply {
             putExtra(PlayerActivity.EXTRA_ITEM_ID, item.id)

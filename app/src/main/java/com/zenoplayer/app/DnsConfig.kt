@@ -111,9 +111,17 @@ object DnsConfig {
      * applies to the next request without a restart (plan 12-ج
      * acceptance). Tries the selected provider first, then the other
      * approved provider. NEVER the system/network DNS.
+     *
+     * DECISION (v1.0.2, rule 12-ج exception): a LITERAL IP address
+     * (`http://192.168.1.10:8080/...`) needs no DNS lookup at all —
+     * it bypasses DoH entirely and is returned directly. This is
+     * not a system-DNS fallback: no resolver is consulted, the
+     * address IS the answer. Hostnames always go through DoH.
      */
     val currentDns: Dns = object : Dns {
         override fun lookup(hostname: String): List<InetAddress> {
+            // Literal IP: no lookup needed — bypass DoH (decision).
+            parseLiteralIp(hostname)?.let { return listOf(it) }
             val selected = selectedProvider()
             val ordered = listOf(selected) + Provider.values().filter { it != selected }
             var lastError: Exception? = null
@@ -133,6 +141,33 @@ object DnsConfig {
                     "n'ont pas répondu pour $hostname — vérifiez la connexion. " +
                     "Cause : ${lastError?.message}"
             )
+        }
+    }
+
+    /** Parses a literal IPv4/IPv6 address, or null for hostnames.
+     *  Uses only string checks + InetAddress.getByAddress — never
+     *  the system resolver. */
+    fun parseLiteralIp(hostname: String): InetAddress? {
+        val host = hostname.trim().removeSurrounding("[", "]")
+        val isV4 = host.split('.').let { parts ->
+            parts.size == 4 && parts.all { p ->
+                p.isNotEmpty() && p.all { it.isDigit() } &&
+                    p.toIntOrNull()?.let { it in 0..255 } == true
+            }
+        }
+        val isV6 = host.contains(':') && host.all {
+            it.isDigit() || it in 'a'..'f' || it in 'A'..'F' || it == ':'
+        } && host.count { it == ':' } >= 2
+        if (!isV4 && !isV6) return null
+        return try {
+            if (isV4) {
+                val bytes = host.split('.').map { it.toInt().toByte() }.toByteArray()
+                InetAddress.getByAddress(host, bytes)
+            } else {
+                InetAddress.getByName(host)
+            }
+        } catch (_: Exception) {
+            null
         }
     }
 }

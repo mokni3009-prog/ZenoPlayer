@@ -2,7 +2,8 @@ name: Build APK
 
 on:
   push:
-    branches: [ main ]
+    branches: [ main, v1.0.2 ]
+    tags: [ 'v*' ]
   workflow_dispatch:
 
 permissions:
@@ -80,6 +81,20 @@ jobs:
           done
           ls -l app/build/outputs/apk/release/
 
+      - name: Check native libraries (.so) in the universal APK
+        # v1.0.2: automated .so check — the universal APK must carry
+        # libVLC native libraries for BOTH ARM ABIs, or playback dies
+        # on device with UnsatisfiedLinkError.
+        run: |
+          APK=$(ls app/build/outputs/apk/release/*-universal.apk)
+          echo "APK: $APK"
+          unzip -l "$APK" | grep '\.so$' | tee /tmp/so-list.txt
+          for abi in arm64-v8a armeabi-v7a; do
+            grep -q "lib/$abi/libvlc\.so" /tmp/so-list.txt || {
+              echo "MISSING libvlc.so for $abi"; exit 1; }
+          done
+          echo "libvlc.so present for arm64-v8a + armeabi-v7a."
+
       - name: Upload APK artifacts
         uses: actions/upload-artifact@v4
         with:
@@ -87,29 +102,30 @@ jobs:
           path: app/build/outputs/apk/release/*.apk
 
       - name: Publish release
-        # v1.0.1: publish ONLY the universal APK (arm64-v8a + armeabi-v7a
-        # in one file) so the same download works on every phone, tablet
-        # and TV box. The per-ABI splits stay as CI artifacts.
+        # Publish ONLY on tag pushes (v1.0.2): the branch push only
+        # builds + uploads artifacts. Publishes ONLY the universal APK
+        # (arm64-v8a + armeabi-v7a in one file) so the same download
+        # works on every phone, tablet and TV box. The per-ABI splits
+        # stay as CI artifacts.
+        if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v1.0.1
-          name: Zeno Player v1.0.1
+          tag_name: ${{ github.ref_name }}
+          name: Zeno Player ${{ github.ref_name }}
           body: |
-            Zeno Player v1.0.1 — Android 9 launch-crash fix.
+            Zeno Player v1.0.2 — playback-crash fix + m3u8 fix + crash-report redesign.
 
-            v1.0.0 crashed on first launch on Android 9 (API 28): the
-            MediaStore scan requested BUCKET_DISPLAY_NAME, a column
-            added in API 29. The scan is now API-aware (column only
-            on API 29+, safe getColumnIndex, whole scan wrapped in
-            try/catch) and the library load is guarded too, so a scan
-            failure degrades to an empty library instead of a crash.
-
-            Also fixed: v1.0.0 had NO global crash handler and crash
-            reports defaulted OFF, so no crash ever reached the
-            server. v1.0.1 installs a real uncaught-exception handler
-            that always saves the crash to Logs/zeno-player.log on
-            the device and sends the report automatically (on by
-            default, opt-out in Settings) — like Zeno Play.
+            - Fixed the crash on video start (ExoPlayer cache released properly,
+              VLC surface lifecycle hardened, watchdog + position loop cancelled).
+            - m3u8 links now play: explicit HLS MIME (incl. extension-less IPTV
+              URLs like get.php), one-shot HLS retry, HLS pre-check, DASH support,
+              no caching of live HLS, per-channel headers (EXTVLCOPT / KODIPROP /
+              EXTHTTP / `|`), VLC User-Agent + headers.
+            - Crash reports redesigned: disk queue + background flush, correct
+              server payload, scrubbed (no user data ever leaves the device),
+              previous-session crash detection, OOM-safe mini payloads.
+            - Libraries + SDKs updated to latest stable (AGP 9.3.1, Kotlin 2.4.21,
+              Media3 1.11.1, OkHttp 5.5.1, Room 2.8.5); minSdk 23, targetSdk 36.
 
             Universal APK: arm64-v8a + armeabi-v7a in one file — the
             same APK installs on phones, tablets, Android TV boxes and

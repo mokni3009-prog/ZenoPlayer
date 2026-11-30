@@ -98,6 +98,58 @@ object UpdateChecker {
             }
         }
 
+    /**
+     * M11: verify the downloaded APK is signed with the SAME key as
+     * the running app before installing it. A mismatched signature
+     * means a tampered / wrong-source APK — refuse it. Compares the
+     * signing certificates (API 28+ signing info, legacy signatures
+     * below). Never throws.
+     */
+    fun verifyApkSignature(context: Context, apk: File): Boolean {
+        return try {
+            val pm = context.packageManager
+            val archiveInfo = if (Build.VERSION.SDK_INT >= 28) {
+                pm.getPackageArchiveInfo(
+                    apk.absolutePath,
+                    PackageManager.GET_SIGNING_CERTIFICATES
+                )
+            } else {
+                @Suppress("DEPRECATION")
+                pm.getPackageArchiveInfo(apk.absolutePath, PackageManager.GET_SIGNATURES)
+            } ?: return false
+            val apkSigs: Array<out android.content.pm.Signature>? =
+                if (Build.VERSION.SDK_INT >= 28) {
+                    archiveInfo.signingInfo?.apkContentsSigners
+                } else {
+                    @Suppress("DEPRECATION")
+                    archiveInfo.signatures
+                }
+            if (apkSigs.isNullOrEmpty()) return false
+            val ownInfo = if (Build.VERSION.SDK_INT >= 28) {
+                pm.getPackageInfo(
+                    context.packageName,
+                    PackageManager.GET_SIGNING_CERTIFICATES
+                )
+            } else {
+                @Suppress("DEPRECATION")
+                pm.getPackageInfo(context.packageName, PackageManager.GET_SIGNATURES)
+            }
+            val ownSigs: Array<out android.content.pm.Signature>? =
+                if (Build.VERSION.SDK_INT >= 28) {
+                    ownInfo.signingInfo?.apkContentsSigners
+                } else {
+                    @Suppress("DEPRECATION")
+                    ownInfo.signatures
+                }
+            if (ownSigs.isNullOrEmpty()) return false
+            val apkHashes = apkSigs.map { it.toByteArray().contentHashCode() }.toSet()
+            val ownHashes = ownSigs.map { it.toByteArray().contentHashCode() }.toSet()
+            apkHashes == ownHashes
+        } catch (_: Exception) {
+            false
+        }
+    }
+
     fun install(context: Context, apk: File) {
         val uri: Uri = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
             FileProvider.getUriForFile(

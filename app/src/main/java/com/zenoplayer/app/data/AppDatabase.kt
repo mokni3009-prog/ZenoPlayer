@@ -32,6 +32,9 @@ data class LibraryItemEntity(
     val resumePositionMs: Long = 0L,
     val watched: Boolean = false,
     val favorite: Boolean = false,
+    /** Per-entry HTTP headers as a JSON object string (v1.0.2, P3:
+     *  User-Agent / Referer / … from the playlist) — never a URL. */
+    val headersJson: String? = null,
     val updatedAt: Long = System.currentTimeMillis()
 )
 
@@ -85,6 +88,26 @@ data class EpgProgramEntity(
 interface LibraryDao {
     @Query("SELECT * FROM library_items ORDER BY updatedAt DESC")
     suspend fun all(): List<LibraryItemEntity>
+
+    // H14: paged / COUNT reads — the old UI called dao.all() on
+    // every onResume (the same unbounded-load pattern that OOM'd
+    // Zeno TV on a 150k list). Counts and targeted queries replace
+    // it wherever the full list is not needed; MainActivity loads
+    // the library in pages.
+    @Query("SELECT COUNT(*) FROM library_items")
+    suspend fun countAll(): Int
+
+    @Query("SELECT * FROM library_items ORDER BY updatedAt DESC LIMIT :limit OFFSET :offset")
+    suspend fun paged(limit: Int, offset: Int): List<LibraryItemEntity>
+
+    @Query("SELECT COUNT(*) FROM library_items WHERE kind = :kind")
+    suspend fun countByKind(kind: String): Int
+
+    @Query("SELECT DISTINCT seriesId FROM library_items WHERE (kind = 'SERIES' OR kind = 'EPISODE') AND seriesId IS NOT NULL")
+    suspend fun seriesIds(): List<String>
+
+    @Query("SELECT * FROM library_items WHERE seriesId = :seriesId ORDER BY episode")
+    suspend fun bySeries(seriesId: String): List<LibraryItemEntity>
 
     @Query("SELECT * FROM library_items WHERE kind = :kind ORDER BY title")
     suspend fun byKind(kind: String): List<LibraryItemEntity>
@@ -161,7 +184,7 @@ interface LibraryDao {
         LibraryItemEntity::class, PlaylistSourceEntity::class,
         WatchHistoryEntity::class, EpgProgramEntity::class
     ],
-    version = 2,
+    version = 3,
     exportSchema = false
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -171,13 +194,25 @@ abstract class AppDatabase : RoomDatabase() {
         @Volatile
         private var INSTANCE: AppDatabase? = null
 
+        /** v1.0.2 (M10): a REAL migration, not
+         *  fallbackToDestructiveMigration() — the old fallback wiped
+         *  the whole library on a schema bump. v2 → v3 only adds
+         *  the nullable headers_json column. */
+        val MIGRATION_2_3 = object : androidx.room.migration.Migration(2, 3) {
+            override fun migrate(db: androidx.sqlite.db.SupportSQLiteDatabase) {
+                db.execSQL(
+                    "ALTER TABLE library_items ADD COLUMN headers_json TEXT"
+                )
+            }
+        }
+
         fun get(context: android.content.Context): AppDatabase {
             return INSTANCE ?: synchronized(this) {
                 INSTANCE ?: androidx.room.Room.databaseBuilder(
                     context.applicationContext,
                     AppDatabase::class.java,
                     "zeno-player.db"
-                ).fallbackToDestructiveMigration().build().also { INSTANCE = it }
+                ).addMigrations(MIGRATION_2_3).build().also { INSTANCE = it }
             }
         }
     }

@@ -1,6 +1,7 @@
 package com.zenoplayer.app.data
 
 import java.io.BufferedReader
+import org.json.JSONObject
 
 /**
  * #EXTM3U parser + content classification (prototype decision 12:38).
@@ -23,6 +24,19 @@ import java.io.BufferedReader
  * become entries titled from the file name. Parsing is streaming
  * (line by line, background thread, progress callback) so lists of
  * tens of thousands of entries work without blocking the UI.
+ *
+ * v1.0.2 (P3 — Prysm m3u-parser): per-entry HTTP headers are
+ * extracted from the playlist and carried on [M3uEntry.headers]
+ * (then into PlaySource.headers): #EXTVLCOPT, KODIPROP
+ * stream_headers, #EXTHTTP JSON, #EXTINF attributes, and the VLC
+ * `|` URL syntax. Priority: `|` > KODIPROP/EXTVLCOPT/EXTHTTP >
+ * EXTINF. Header names are normalised (user-agent → User-Agent,
+ * referer → Referer, origin → Origin).
+ *
+ * v1.0.2 (C-4): HLS directives (#EXT-X-*) are IGNORED — they are
+ * neither entries nor malformed lines. Before this fix an HLS
+ * playlist imported as a "list" turned every `.ts` segment into a
+ * bogus «Sans titre» entry.
  */
 object M3uParser {
 
@@ -32,7 +46,9 @@ object M3uParser {
         val logo: String?,
         val group: String?,
         val tvgId: String?,
-        val kind: ContentKind
+        val kind: ContentKind,
+        /** Per-entry HTTP headers (P3): User-Agent / Referer / … */
+        val headers: Map<String, String> = emptyMap()
     )
 
     data class Classification(
@@ -59,6 +75,12 @@ object M3uParser {
     /** Streaming parse: reads line by line, reports progress. */
     fun parse(reader: BufferedReader, onProgress: (scanned: Int) -> Unit = {}): ParseResult {
         val entries = mutableListOf<M3uEntry>()
+        val entryUrlLines = mutableListOf<Int>()
+        val entryExtinfHeaders = mutableListOf<Map<String, String>>()
+        val entryPipeHeaders = mutableListOf<Map<String, String>>()
+        // Header directives seen anywhere in the file, with their
+        // line number (P3 window: 30 lines before the URL, 5 after).
+        val directives = mutableListOf<Pair<Int, String>>()
         var malformed = 0
         var epgUrl: String? = null
         var scanned = 0
@@ -82,6 +104,18 @@ object M3uParser {
                         if (pending != null) malformed++
                         pending = PendingExtinf(parseAttrs(line), line)
                     }
+                    // C-4: HLS directives (#EXT-X-STREAM-INF,
+                    // #EXT-X-KEY, #EXT-X-VERSION, …) are part of a
+                    // playlist's own syntax — ignore them entirely:
+                    // not entries, not malformed.
+                    line.startsWith("#EXT-X-") -> {
+                        // Deliberately nothing.
+                    }
+                    line.startsWith("#KODIPROP:") ||
+                        line.startsWith("#EXTVLCOPT:") ||
+                        line.startsWith("#EXTHTTP:") -> {
+                        directives += scanned to line
+                    }
                     line.startsWith("#") -> {
                         // Other directives (#EXTGRP, #EXTVLCOPT, …): a
                         // pending #EXTINF with no URL yet is malformed.
@@ -90,29 +124,37 @@ object M3uParser {
                     else -> {
                         // A URL line: it belongs to the pending #EXTINF,
                         // or it is a bare URL (its own entry).
+                        // P3: split a VLC-style `|` header suffix first.
+                        val (cleanUrl, pipeHeaders) = parseUrlHeaders(line)
                         val p = pending
                         if (p != null) {
                             val title = p.line.substringAfterLast(",", "").trim()
                                 .ifEmpty { p.attrs["tvg-name"] ?: "Sans titre" }
                             entries += M3uEntry(
                                 title = title,
-                                url = line,
+                                url = cleanUrl,
                                 logo = p.attrs["tvg-logo"],
                                 group = p.attrs["group-title"],
                                 tvgId = p.attrs["tvg-id"],
-                                kind = classify(title, line, p.attrs["group-title"])
+                                kind = classify(title, cleanUrl, p.attrs["group-title"])
                             )
+                            entryUrlLines += scanned
+                            entryExtinfHeaders += extinfHeaders(p.attrs)
+                            entryPipeHeaders += pipeHeaders
                             pending = null
-                        } else if (looksLikeMediaUrl(line)) {
-                            val title = titleFromUrl(line)
+                        } else if (looksLikeMediaUrl(cleanUrl)) {
+                            val title = titleFromUrl(cleanUrl)
                             entries += M3uEntry(
                                 title = title,
-                                url = line,
+                                url = cleanUrl,
                                 logo = null,
                                 group = null,
                                 tvgId = null,
-                                kind = classify(title, line, null)
+                                kind = classify(title, cleanUrl, null)
                             )
+                            entryUrlLines += scanned
+                            entryExtinfHeaders += emptyMap()
+                            entryPipeHeaders += pipeHeaders
                         }
                     }
                 }
@@ -120,10 +162,141 @@ object M3uParser {
         }
         if (pending != null) malformed++
         onProgress(scanned)
-        return ParseResult(entries, malformed, epgUrl)
+        // P3: merge headers per entry — EXTINF (lowest) < window
+        // directives < `|` URL headers (highest).
+        val merged = entries.mapIndexed { i, e ->
+            val window = windowHeaders(directives, entryUrlLines[i])
+            val all = entryExtinfHeaders[i] + window + entryPipeHeaders[i]
+            if (all.isEmpty()) e else e.copy(headers = all)
+        }
+        return ParseResult(merged, malformed, epgUrl)
     }
 
     private data class PendingExtinf(val attrs: Map<String, String>, val line: String)
+
+    // ------------------------------------------------------------------
+    // P3 — header extraction (Prysm m3u-parser.ts)
+    // ------------------------------------------------------------------
+
+    /** Normalise common header names (Prysm): user-agent → User-Agent,
+     *  referer → Referer, origin → Origin; anything else unchanged. */
+    fun normalizeHeaderName(name: String): String = when (name.lowercase()) {
+        "user-agent" -> "User-Agent"
+        "referer", "referrer" -> "Referer"
+        "origin" -> "Origin"
+        else -> name
+    }
+
+    /** VLC-style URL headers: `http://…|User-Agent:foo|Referer:bar`
+     *  → clean URL + headers. Split on the FIRST ':' per entry. */
+    fun parseUrlHeaders(url: String): Pair<String, Map<String, String>> {
+        val pipe = url.indexOf('|')
+        if (pipe == -1) return url to emptyMap()
+        val clean = url.substring(0, pipe)
+        val headers = mutableMapOf<String, String>()
+        for (entry in url.substring(pipe + 1).split('|')) {
+            val colon = entry.indexOf(':')
+            if (colon == -1) continue
+            val name = entry.substring(0, colon).trim()
+            val value = entry.substring(colon + 1).trim()
+            if (name.isNotEmpty() && value.isNotEmpty()) {
+                headers[normalizeHeaderName(name)] = value
+            }
+        }
+        return clean to headers
+    }
+
+    /** `#KODIPROP:inputstream.adaptive.stream_headers` value:
+     *  `key1=value1&key2=value2` — split each pair on the FIRST '='
+     *  only, so values keep their '=' and ':' (tokens, URLs). */
+    fun parseKodiStreamHeaders(value: String): Map<String, String> {
+        val out = mutableMapOf<String, String>()
+        for (pair in value.split('&')) {
+            val eq = pair.indexOf('=')
+            if (eq == -1) continue
+            val key = pair.substring(0, eq).trim()
+            val v = pair.substring(eq + 1).trim()
+            if (key.isNotEmpty() && v.isNotEmpty()) {
+                out[normalizeHeaderName(key)] = v
+            }
+        }
+        return out
+    }
+
+    /** `#EXTHTTP:{"User-Agent":"…","Referer":"…"}` (OTT Navigator). */
+    fun parseExtHttpJson(line: String): Map<String, String> {
+        val out = mutableMapOf<String, String>()
+        return try {
+            val json = JSONObject(line.substringAfter("#EXTHTTP:").trim())
+            for (key in json.keys()) {
+                val v = json.optString(key, "")
+                if (v.isNotBlank()) out[normalizeHeaderName(key)] = v
+            }
+            out
+        } catch (_: Exception) {
+            out
+        }
+    }
+
+    /** #EXTINF attributes that are headers (lowest priority). */
+    private fun extinfHeaders(attrs: Map<String, String>): Map<String, String> {
+        val out = mutableMapOf<String, String>()
+        for ((k, v) in attrs) {
+            when (k.lowercase()) {
+                "http-user-agent" -> out["User-Agent"] = v
+                "http-referrer", "http-referer" -> out["Referer"] = v
+                "http-origin" -> out["Origin"] = v
+            }
+        }
+        return out
+    }
+
+    /** Headers from directive lines in the [urlLineNo - 30,
+     *  urlLineNo + 5] window (Prysm: some providers put #KODIPROP
+     *  after #EXTINF but before the URL, others interleave them). */
+    private fun windowHeaders(
+        directives: List<Pair<Int, String>>,
+        urlLineNo: Int
+    ): Map<String, String> {
+        val out = mutableMapOf<String, String>()
+        for ((lineNo, line) in directives) {
+            if (lineNo < urlLineNo - 30 || lineNo > urlLineNo + 5) continue
+            when {
+                line.startsWith("#KODIPROP:") -> {
+                    val rest = line.removePrefix("#KODIPROP:")
+                    val eq = rest.indexOf('=')
+                    if (eq == -1) continue
+                    val key = rest.substring(0, eq).trim()
+                    val value = rest.substring(eq + 1).trim()
+                    if (key == "inputstream.adaptive.stream_headers") {
+                        out.putAll(parseKodiStreamHeaders(value))
+                    }
+                    // license_type / license_key are DRM — ignored
+                    // (no DRM in this app, by design).
+                }
+                line.startsWith("#EXTVLCOPT:") -> {
+                    val rest = line.removePrefix("#EXTVLCOPT:")
+                    val eq = rest.indexOf('=')
+                    if (eq == -1) continue
+                    val key = rest.substring(0, eq).trim().lowercase()
+                    val value = rest.substring(eq + 1).trim()
+                    when (key) {
+                        "http-user-agent" -> out["User-Agent"] = value
+                        "http-referrer", "http-referer" -> out["Referer"] = value
+                        "http-origin" -> out["Origin"] = value
+                    }
+                }
+                line.startsWith("#EXTHTTP:") -> {
+                    out.putAll(parseExtHttpJson(line))
+                }
+            }
+        }
+        return out
+    }
+
+    // ------------------------------------------------------------------
+    // Classification helpers
+    // ------------------------------------------------------------------
 
     private fun looksLikeMediaUrl(line: String): Boolean {
         if (URL_LIKE.containsMatchIn(line)) return true
@@ -173,9 +346,27 @@ object M3uParser {
         return out
     }
 
-    /** An m3u8 URL that is a channel list vs a single HLS video (§12:26). */
+    /**
+     * C-4: URL-only hint — "could this URL be a playlist?" (.m3u /
+     * .m3u8). The old version had an `||`/`&&` precedence bug
+     * (`u.endsWith(".m3u") || u.endsWith(".m3u8") && …`) and, worse,
+     * a URL alone CANNOT tell a list from a single HLS stream — the
+     * real decision is [isSingleHlsStream] on the fetched content.
+     * Callers must peek at the content before importing.
+     */
     fun isPlaylistUrl(url: String): Boolean {
         val u = url.lowercase().substringBefore('?')
-        return u.endsWith(".m3u") || u.endsWith(".m3u8") && url.contains("list", ignoreCase = true)
+        return u.endsWith(".m3u") || u.endsWith(".m3u8")
+    }
+
+    /**
+     * C-4: content-based decision on the first ~2 KB of the fetched
+     * body: `#EXT-X-STREAM-INF` (master playlist) or `#EXTINF` +
+     * `.ts` segments = a SINGLE HLS stream (open it directly, do
+     * NOT import it as a list); many http(s) URLs = a channel list.
+     */
+    fun isSingleHlsStream(sample: String): Boolean {
+        if (sample.contains("#EXT-X-STREAM-INF")) return true
+        return sample.contains("#EXTINF") && sample.contains(".ts")
     }
 }

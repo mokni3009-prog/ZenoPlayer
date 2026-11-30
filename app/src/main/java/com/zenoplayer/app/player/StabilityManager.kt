@@ -7,6 +7,7 @@ import android.net.NetworkCapabilities
 import android.net.NetworkRequest
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -83,6 +84,7 @@ class StabilityManager(private val context: Context) {
         private set
 
     private var networkCallback: ConnectivityManager.NetworkCallback? = null
+    private var watchdogJob: Job? = null
 
     fun start() {
         val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
@@ -150,13 +152,20 @@ class StabilityManager(private val context: Context) {
      * Watchdog (plan §13): watches the playback-progress heartbeat.
      * Calls [onFreeze] when the position has not moved for
      * WATCHDOG_FREEZE_MS while the state is Playing.
+     *
+     * H1 FIX (v1.0.2): the old code launched a NEW loop at every
+     * play() and never cancelled any of them — after a few items
+     * several watchdogs fired onFreeze() in parallel. The Job is
+     * now kept: a new start cancels the previous loop, and
+     * [stopWatchdog] cancels it on stop().
      */
     fun startWatchdog(
         isPlaying: () -> Boolean,
         positionMs: () -> Long,
         onFreeze: () -> Unit
     ) {
-        scope.launch {
+        watchdogJob?.cancel()
+        watchdogJob = scope.launch {
             var lastPos = -1L
             var lastMoveAt = System.currentTimeMillis()
             while (isActive) {
@@ -176,5 +185,11 @@ class StabilityManager(private val context: Context) {
                 }
             }
         }
+    }
+
+    /** Cancels the watchdog loop (H1). Called on stop()/release(). */
+    fun stopWatchdog() {
+        watchdogJob?.cancel()
+        watchdogJob = null
     }
 }
