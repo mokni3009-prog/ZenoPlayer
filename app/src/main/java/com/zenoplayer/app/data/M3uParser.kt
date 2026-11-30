@@ -72,19 +72,110 @@ object M3uParser {
     private val FILM_WORDS = listOf("film", "movie", "cinéma", "cinema", "vod", "فيلم")
     private val URL_LIKE = Regex("(?i)^(https?|rtsp|rtmp|rtmps|mms|ftp|file)://.+")
 
-    /** Streaming parse: reads line by line, reports progress. */
-    fun parse(reader: BufferedReader, onProgress: (scanned: Int) -> Unit = {}): ParseResult {
-        val entries = mutableListOf<M3uEntry>()
-        val entryUrlLines = mutableListOf<Int>()
-        val entryExtinfHeaders = mutableListOf<Map<String, String>>()
-        val entryPipeHeaders = mutableListOf<Map<String, String>>()
-        // Header directives seen anywhere in the file, with their
-        // line number (P3 window: 30 lines before the URL, 5 after).
+    /**
+     * P2 — stable item id (Prysm: DJB2 hash of the URL).
+     * The seed is `sourceId + "\n" + url`: the id is stable across
+     * reimports of the SAME source (P1 keeps the source id), but
+     * two different sources sharing one channel URL get different
+     * ids — a globally URL-only id would collide across sources
+     * (Prysm has a single playlist namespace; this app has many
+     * sources). Favorites and resume positions survive a reimport
+     * because the same (source, URL) always yields the same id.
+     * A caller that meets the same id twice in one import (a
+     * duplicate URL, or a hash collision) suffixes deterministically
+     * (`-2`, `-3`, … in list order) so duplicates are still kept.
+     */
+    fun stableChannelId(sourceId: String, url: String): String {
+        var h = 5381L
+        val seed = "$sourceId\n$url"
+        for (ch in seed) {
+            h = ((h shl 5) + h + ch.code) and 0xFFFFFFFFL
+        }
+        return "ch-%08x".format(h)
+    }
+
+    /** Result of a streaming parse: counts only, no entries held. */
+    data class StreamParseResult(
+        val channels: Int,
+        val films: Int,
+        val series: Int,
+        /** #EXTINF headers with no playable URL after them. */
+        val malformedLines: Int,
+        /** XMLTV EPG feed declared by the list (#EXTM3U x-tvg-url). */
+        val epgUrl: String?,
+        /** True once an #EXTM3U header was seen (P10 validity). */
+        val sawExtm3u: Boolean
+    ) {
+        val total: Int get() = channels + films + series
+    }
+
+    /** One parsed entry waiting for its header window to close. */
+    private data class PendingEntry(
+        val urlLineNo: Int,
+        val entry: M3uEntry,
+        val extinfHeaders: Map<String, String>,
+        val pipeHeaders: Map<String, String>
+    )
+
+    /**
+     * P7 — streaming parse: reads line by line and emits finished
+     * batches to [onBatch] (written and released by the caller),
+     * so a 150k-entry list never sits in memory as a whole. Only
+     * the current batch, a few pending entries and a sliding
+     * window of header directives are held.
+     *
+     * The P3 header window ([urlLine - 30, urlLine + 5]) is
+     * honoured exactly: an entry is emitted only after 5 more
+     * lines have been read past its URL line, and directives older
+     * than the oldest pending entry's window are pruned — so the
+     * merged headers are identical to the old whole-file parse.
+     */
+    suspend fun parseBatched(
+        reader: BufferedReader,
+        batchSize: Int = 500,
+        onBatch: suspend (List<M3uEntry>) -> Unit,
+        onProgress: (scanned: Int) -> Unit = {}
+    ): StreamParseResult {
+        val batch = mutableListOf<M3uEntry>()
+        val pendingEntries = ArrayDeque<PendingEntry>()
         val directives = mutableListOf<Pair<Int, String>>()
         var malformed = 0
         var epgUrl: String? = null
+        var sawExtm3u = false
         var scanned = 0
+        var channels = 0
+        var films = 0
+        var series = 0
         var pending: PendingExtinf? = null
+
+        suspend fun flushDue(forceAll: Boolean = false) {
+            while (pendingEntries.isNotEmpty() &&
+                (forceAll || pendingEntries.first().urlLineNo <= scanned - 5)
+            ) {
+                val pe = pendingEntries.removeFirst()
+                val window = windowHeaders(directives, pe.urlLineNo)
+                val all = pe.extinfHeaders + window + pe.pipeHeaders
+                val merged = if (all.isEmpty()) pe.entry
+                else pe.entry.copy(headers = all)
+                batch += merged
+                when (merged.kind) {
+                    ContentKind.CHANNEL -> channels++
+                    ContentKind.FILM -> films++
+                    ContentKind.SERIES -> series++
+                    else -> {}
+                }
+                if (batch.size >= batchSize) {
+                    onBatch(batch.toList())
+                    batch.clear()
+                }
+            }
+            // Prune directives that can no longer apply: a directive
+            // at line D serves URL lines in [D - 5, D + 30]; anything
+            // below (oldest pending URL line - 30) is dead.
+            val floor = (pendingEntries.firstOrNull()?.urlLineNo
+                ?: (scanned + 1)) - 30
+            directives.removeAll { it.first < floor }
+        }
 
         reader.useLines { lines ->
             for (raw in lines) {
@@ -94,6 +185,7 @@ object M3uParser {
                 if (line.isEmpty()) continue
                 when {
                     line.startsWith("#EXTM3U") -> {
+                        sawExtm3u = true
                         epgUrl = parseAttrs(line)["x-tvg-url"]
                             ?.takeIf { it.isNotBlank() } ?: epgUrl
                         // An #EXTM3U header ends a pending entry with no URL.
@@ -130,46 +222,63 @@ object M3uParser {
                         if (p != null) {
                             val title = p.line.substringAfterLast(",", "").trim()
                                 .ifEmpty { p.attrs["tvg-name"] ?: "Sans titre" }
-                            entries += M3uEntry(
-                                title = title,
-                                url = cleanUrl,
-                                logo = p.attrs["tvg-logo"],
-                                group = p.attrs["group-title"],
-                                tvgId = p.attrs["tvg-id"],
-                                kind = classify(title, cleanUrl, p.attrs["group-title"])
+                            pendingEntries += PendingEntry(
+                                urlLineNo = scanned,
+                                entry = M3uEntry(
+                                    title = title,
+                                    url = cleanUrl,
+                                    logo = p.attrs["tvg-logo"],
+                                    group = p.attrs["group-title"],
+                                    tvgId = p.attrs["tvg-id"],
+                                    kind = classify(
+                                        title, cleanUrl, p.attrs["group-title"]
+                                    )
+                                ),
+                                extinfHeaders = extinfHeaders(p.attrs),
+                                pipeHeaders = pipeHeaders
                             )
-                            entryUrlLines += scanned
-                            entryExtinfHeaders += extinfHeaders(p.attrs)
-                            entryPipeHeaders += pipeHeaders
                             pending = null
                         } else if (looksLikeMediaUrl(cleanUrl)) {
                             val title = titleFromUrl(cleanUrl)
-                            entries += M3uEntry(
-                                title = title,
-                                url = cleanUrl,
-                                logo = null,
-                                group = null,
-                                tvgId = null,
-                                kind = classify(title, cleanUrl, null)
+                            pendingEntries += PendingEntry(
+                                urlLineNo = scanned,
+                                entry = M3uEntry(
+                                    title = title,
+                                    url = cleanUrl,
+                                    logo = null,
+                                    group = null,
+                                    tvgId = null,
+                                    kind = classify(title, cleanUrl, null)
+                                ),
+                                extinfHeaders = emptyMap(),
+                                pipeHeaders = pipeHeaders
                             )
-                            entryUrlLines += scanned
-                            entryExtinfHeaders += emptyMap()
-                            entryPipeHeaders += pipeHeaders
                         }
                     }
                 }
+                flushDue()
             }
         }
         if (pending != null) malformed++
+        // End of file closes every remaining header window.
+        flushDue(forceAll = true)
+        if (batch.isNotEmpty()) onBatch(batch.toList())
         onProgress(scanned)
-        // P3: merge headers per entry — EXTINF (lowest) < window
-        // directives < `|` URL headers (highest).
-        val merged = entries.mapIndexed { i, e ->
-            val window = windowHeaders(directives, entryUrlLines[i])
-            val all = entryExtinfHeaders[i] + window + entryPipeHeaders[i]
-            if (all.isEmpty()) e else e.copy(headers = all)
-        }
-        return ParseResult(merged, malformed, epgUrl)
+        return StreamParseResult(
+            channels, films, series, malformed, epgUrl, sawExtm3u
+        )
+    }
+
+    /** Streaming parse: reads line by line, reports progress. */
+    suspend fun parse(
+        reader: BufferedReader,
+        onProgress: (scanned: Int) -> Unit = {}
+    ): ParseResult {
+        val entries = mutableListOf<M3uEntry>()
+        val r = parseBatched(
+            reader, onBatch = { entries += it }, onProgress = onProgress
+        )
+        return ParseResult(entries, r.malformedLines, r.epgUrl)
     }
 
     private data class PendingExtinf(val attrs: Map<String, String>, val line: String)
@@ -314,7 +423,7 @@ object M3uParser {
     }
 
     /** In-memory parse (kept for the self-test and small inputs). */
-    fun parse(text: String): List<M3uEntry> =
+    suspend fun parse(text: String): List<M3uEntry> =
         parse(text.reader().buffered()).entries
 
     fun classify(entries: List<M3uEntry>): Classification {

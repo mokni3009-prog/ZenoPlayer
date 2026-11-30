@@ -83,10 +83,15 @@ class VlcEngine(private val context: Context) : IPlayerEngine {
 
     private fun libVlc(): LibVLC {
         libVlc?.let { return it }
+        // P-10 (Prysm T-16): VLC caching unified at 3000 ms
+        // (network / live / http / file) — was 1500/1500/1000 and
+        // no http-caching. The same four values are also set on
+        // the Media in prepare() (Prysm sets them in both places).
         val options = arrayListOf(
-            "--network-caching=1500",
-            "--live-caching=1500",
-            "--file-caching=1000",
+            "--network-caching=3000",
+            "--live-caching=3000",
+            "--http-caching=3000",
+            "--file-caching=3000",
             "--adaptive-logic=predictive",
             "--clock-jitter=0",
             "--no-stats",
@@ -115,6 +120,12 @@ class VlcEngine(private val context: Context) : IPlayerEngine {
         }
     }
 
+    /** P-05: true once a video output exists (Vout event). */
+    @Volatile
+    private var firstVideoSeen = false
+    /** P-05: the 8 s no-video check, armed on Playing. */
+    private var noVideoRunnable: Runnable? = null
+
     private val eventListener = MediaPlayer.EventListener { event ->
         mainHandler.post {
             // P5 (2): an event can arrive after release() started
@@ -128,7 +139,19 @@ class VlcEngine(private val context: Context) : IPlayerEngine {
                 }
                 MediaPlayer.Event.Playing -> {
                     _state.value = EngineState.Playing
+                    // P-05: 8 s after Playing, audio running with a
+                    // video track but no video output = dead picture
+                    // pipeline → hand over to the other engine.
+                    armNoVideoCheck()
                     publishTracks()
+                }
+                MediaPlayer.Event.Vout -> {
+                    // A video output exists: the picture pipeline
+                    // is alive — the no-video check stands down.
+                    if (event.voutCount > 0) {
+                        firstVideoSeen = true
+                        cancelNoVideoCheck()
+                    }
                 }
                 MediaPlayer.Event.Paused -> _state.value = EngineState.Paused
                 MediaPlayer.Event.Stopped -> _state.value = EngineState.Idle
@@ -162,6 +185,35 @@ class VlcEngine(private val context: Context) : IPlayerEngine {
                 MediaPlayer.Event.ESSelected -> publishTracks()
             }
         }
+    }
+
+    /**
+     * P-05: arm the no-video check on Playing. Fires once, 8 s
+     * later, only if the engine is still playing, the media HAS a
+     * video track, and no Vout ever appeared. Audio-only media
+     * (no video track) never fires.
+     */
+    private fun armNoVideoCheck() {
+        cancelNoVideoCheck()
+        val check = Runnable {
+            if (released) return@Runnable
+            val mp = mediaPlayer ?: return@Runnable
+            val hasVideo = try {
+                mp.videoTracksCount > 0
+            } catch (_: Throwable) {
+                false
+            }
+            if (!firstVideoSeen && hasVideo && mp.isPlaying) {
+                _events.tryEmit(EngineEvent.NoVideo)
+            }
+        }
+        noVideoRunnable = check
+        mainHandler.postDelayed(check, 8_000)
+    }
+
+    private fun cancelNoVideoCheck() {
+        noVideoRunnable?.let { mainHandler.removeCallbacks(it) }
+        noVideoRunnable = null
     }
 
     private fun publishTracks() {
@@ -226,6 +278,8 @@ class VlcEngine(private val context: Context) : IPlayerEngine {
     override fun prepare(source: PlaySource, startPositionMs: Long) {
         released = false
         releasePlayer()
+        firstVideoSeen = false
+        cancelNoVideoCheck()
         _state.value = EngineState.Preparing
         currentSource = source
         pendingStartPositionMs = startPositionMs
@@ -236,6 +290,11 @@ class VlcEngine(private val context: Context) : IPlayerEngine {
         val media = Media(vlc, Uri.parse(source.uri))
         // C-3: hardware decoding with software fallback allowed.
         media.setHWDecoderEnabled(true, true)
+        // P-10: the same unified 3000 ms caching on the Media.
+        media.addOption(":network-caching=3000")
+        media.addOption(":live-caching=3000")
+        media.addOption(":http-caching=3000")
+        media.addOption(":file-caching=3000")
         applyQualityPolicyTo(media)
         // P4 — UA + per-channel headers (rule 12-ب: the default UA
         // stays VLC on every request; a channel-specific User-Agent
@@ -339,6 +398,7 @@ class VlcEngine(private val context: Context) : IPlayerEngine {
         released = true
         pendingPlay = false
         surfaceAttached = false
+        cancelNoVideoCheck()
         val mp = mediaPlayer
         val vlcLib = libVlc
         mediaPlayer = null
@@ -364,6 +424,7 @@ class VlcEngine(private val context: Context) : IPlayerEngine {
         val mp = mediaPlayer ?: return
         mediaPlayer = null
         surfaceAttached = false
+        cancelNoVideoCheck()
         try { mp.setEventListener(null) } catch (_: Throwable) {}
         try { mp.stop() } catch (_: Throwable) {}
         try { mp.vlcVout.detachViews() } catch (_: Throwable) {}

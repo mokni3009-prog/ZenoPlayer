@@ -94,6 +94,22 @@ class StabilityCoordinator {
     }
 
     companion object {
+        /**
+         * P-03: total tune budget (OwnTV T-04) — the whole ladder of
+         * recovery attempts for ONE tune must fit in this window.
+         * Default 30 s; the user-facing choice (15/30/60/unlimited)
+         * needs a Settings entry, so the API exists ([setTuneBudget])
+         * and the default stays 30 s until that entry is approved.
+         * The window opens on the FIRST decided failure of the item
+         * (not at item start — healthy playback before the failure
+         * must not eat the budget) and restarts after 60 s healthy
+         * (P-14). A 429 Retry-After extends it by the same amount
+         * (P-02). While OFFLINE the window is paused (the clock
+         * shifts forward by the offline duration on return).
+         */
+        const val DEFAULT_TUNE_BUDGET_MS = 30_000L
+        val TUNE_BUDGET_OPTIONS_MS = listOf(15_000L, 30_000L, 60_000L, Long.MAX_VALUE)
+
         /** Per-mode activation table (plan §34). */
         val ACTIVE_IN_MODE: Map<PlaybackMode, Set<Mechanism>> = mapOf(
             PlaybackMode.LIVE to setOf(
@@ -136,6 +152,8 @@ class StabilityCoordinator {
         object Freeze : Signal()
         object PrepareTimeout : Signal()
         object Stalled : Signal()
+        /** P-05: audio without a video frame (8 s after READY). */
+        object NoVideo : Signal()
         data class NetworkClassChanged(val networkClass: StabilityManager.NetworkClass) : Signal()
         object UserSeek : Signal()
         object UserSwitchEngine : Signal()
@@ -191,6 +209,22 @@ class StabilityCoordinator {
     private var switchedOnce = false
     private val failedPairs = mutableSetOf<Pair<String, EngineId>>()
 
+    /**
+     * P-08: consecutive decided errors for this item. The controller
+     * warns the user when it reaches 2 (Prysm's "dialog at 2") and
+     * the coordinator switches automatically at 3 — the switch
+     * itself rides the existing retry budget, so the count is
+     * informational here and never changes a returned action.
+     */
+    private var consecutiveErrors = 0
+
+    /** P-03: tune window — 0 = no window open (no failure yet). */
+    private var tuneWindowStartMs: Long = 0L
+    private var tuneBudgetMs: Long = DEFAULT_TUNE_BUDGET_MS
+    private var tuneBudgetExtendedMs: Long = 0L
+    /** When the current OFFLINE period started (0 = online). */
+    private var offlineSinceMs: Long = 0L
+
     /** The action decided but not yet resolved by the controller. */
     private var inFlight: Action? = null
     private var nextToken = 1L
@@ -204,10 +238,14 @@ class StabilityCoordinator {
         currentItemId = source.id
         currentEngine = firstEngine
         silentRetries = 0
+        consecutiveErrors = 0
         switchedOnce = false
         failedPairs.clear()
         inFlight = null
         deferredRetryPending = false
+        tuneWindowStartMs = 0L
+        tuneBudgetExtendedMs = 0L
+        offlineSinceMs = 0L
     }
 
     /** True while the coordinator has no item (idle / stopped). */
@@ -230,6 +268,52 @@ class StabilityCoordinator {
 
     fun silentRetryCount(): Int = silentRetries
 
+    /** P-08: decided errors in a row for this item (0 = none yet). */
+    fun consecutiveErrorCount(): Int = consecutiveErrors
+
+    /** P-03: user-chosen tune budget (15/30/60/unlimited). */
+    fun setTuneBudget(ms: Long) {
+        tuneBudgetMs = ms.coerceAtLeast(1L)
+    }
+
+    /** P-02: a 429 Retry-After extends the tune budget by the wait. */
+    fun extendTuneBudget(ms: Long) {
+        if (ms > 0) tuneBudgetExtendedMs += ms
+    }
+
+    /** P-03: remaining tune budget (Long.MAX_VALUE = unlimited). */
+    fun tuneBudgetRemainingMs(): Long {
+        if (tuneBudgetMs == Long.MAX_VALUE) return Long.MAX_VALUE
+        if (tuneWindowStartMs == 0L) return tuneBudgetMs + tuneBudgetExtendedMs
+        val spent = System.currentTimeMillis() - tuneWindowStartMs
+        return (tuneBudgetMs + tuneBudgetExtendedMs - spent).coerceAtLeast(0L)
+    }
+
+    /**
+     * P-14: 60 s of continuous healthy playback reset the retry
+     * ladder (OwnTV T-30 / LiveHealthClock). The engine-switch
+     * budget is deliberately NOT reset — one switch per item still
+     * holds; only the retry count, the error streak and the tune
+     * window start over.
+     */
+    fun markHealthyReset() {
+        silentRetries = 0
+        consecutiveErrors = 0
+        tuneWindowStartMs = 0L
+        tuneBudgetExtendedMs = 0L
+    }
+
+    /** P-03: open the tune window on first failure; true if spent. */
+    private fun tuneBudgetExhausted(): Boolean {
+        if (tuneBudgetMs == Long.MAX_VALUE) return false
+        val now = System.currentTimeMillis()
+        if (tuneWindowStartMs == 0L) {
+            tuneWindowStartMs = now
+            return false
+        }
+        return now - tuneWindowStartMs > tuneBudgetMs + tuneBudgetExtendedMs
+    }
+
     fun onSignal(signal: Signal): Action {
         val itemId = currentItemId ?: return Action.None()
         return when (signal) {
@@ -246,17 +330,38 @@ class StabilityCoordinator {
             is Signal.NetworkClassChanged -> {
                 networkClass = signal.networkClass
                 if (signal.networkClass == StabilityManager.NetworkClass.OFFLINE) {
+                    // P-03: the tune window pauses while offline —
+                    // a dead network must not eat the tune budget.
+                    if (offlineSinceMs == 0L) {
+                        offlineSinceMs = System.currentTimeMillis()
+                    }
                     Action.None()
-                } else if (deferredRetryPending) {
-                    // Network is back: the deferred retry fires now —
-                    // and it consumes retry budget like any retry.
-                    deferredRetryPending = false
-                    silentRetries++
-                    val backoff = StabilityManager.RETRY_BACKOFF_BASE_MS *
-                        (1L shl (silentRetries - 1).coerceAtLeast(0))
-                    newAction(Action.RetrySameEngine(0L, backoff, mode == PlaybackMode.LIVE))
                 } else {
-                    Action.None()
+                    if (offlineSinceMs != 0L) {
+                        val offlineMs =
+                            System.currentTimeMillis() - offlineSinceMs
+                        if (tuneWindowStartMs != 0L) {
+                            tuneWindowStartMs += offlineMs
+                        }
+                        offlineSinceMs = 0L
+                    }
+                    if (deferredRetryPending) {
+                        // Network is back: the deferred retry fires now —
+                        // and it consumes retry budget like any retry.
+                        // P-03: unless the tune window expired meanwhile.
+                        deferredRetryPending = false
+                        if (tuneBudgetExhausted()) {
+                            return newAction(
+                                Action.GiveUp(0L, "Tune budget exhausted")
+                            )
+                        }
+                        silentRetries++
+                        val backoff = StabilityManager.RETRY_BACKOFF_BASE_MS *
+                            (1L shl (silentRetries - 1).coerceAtLeast(0))
+                        newAction(Action.RetrySameEngine(0L, backoff, mode == PlaybackMode.LIVE))
+                    } else {
+                        Action.None()
+                    }
                 }
             }
             // --- One action at a time (rule 3): coalesce duplicates.
@@ -270,6 +375,9 @@ class StabilityCoordinator {
                     // Frozen / unresponsive (rule 4): switch, never retry.
                     is Signal.Freeze -> decideUnresponsive(itemId, "Playback frozen (watchdog)")
                     is Signal.PrepareTimeout -> decideUnresponsive(itemId, "Prepare timeout")
+                    // P-05: audio without video — the picture pipeline
+                    // is dead; hand over like a freeze (rule 4).
+                    is Signal.NoVideo -> decideUnresponsive(itemId, "Audio without video")
                     else -> Action.None()
                 }
             }
@@ -293,9 +401,26 @@ class StabilityCoordinator {
         error: PlaybackError,
         message: String
     ): Action {
-        // Terminal errors (rule 2): never retry, never switch.
-        if (error == PlaybackError.SOURCE_NOT_FOUND || error == PlaybackError.DRM) {
+        // P-08: every decided error extends the streak (coalesced
+        // duplicates never reach here, so this counts real errors).
+        consecutiveErrors++
+        // Terminal errors (rule 2): never retry, never switch —
+        // EXCEPT DRM on VLC (P-08): ExoPlayer handles Widevine, so
+        // a DRM failure on VLC switches to Exo immediately instead
+        // of giving up. DRM on Exo (or after a switch) gives up.
+        if (error == PlaybackError.DRM) {
+            if (currentEngine == EngineId.VLC && !switchedOnce) {
+                return switchOrGiveUp(itemId, message)
+            }
             return newAction(Action.GiveUp(0L, message))
+        }
+        if (error == PlaybackError.SOURCE_NOT_FOUND) {
+            return newAction(Action.GiveUp(0L, message))
+        }
+        // P-03: the tune window opens on the first failure and
+        // bounds the whole ladder — once spent, give up honestly.
+        if (tuneBudgetExhausted()) {
+            return newAction(Action.GiveUp(0L, "Tune budget exhausted"))
         }
         val isNetworkError = error == PlaybackError.NETWORK
         // Layer 1: silent retry — network errors only, network modes only.
@@ -322,6 +447,10 @@ class StabilityCoordinator {
     }
 
     private fun decideUnresponsive(itemId: String, message: String): Action {
+        // P-03: an unresponsive engine still spends tune budget.
+        if (tuneBudgetExhausted()) {
+            return newAction(Action.GiveUp(0L, "Tune budget exhausted"))
+        }
         // Rule 4: a frozen engine is never retried on itself.
         return switchOrGiveUp(itemId, message)
     }

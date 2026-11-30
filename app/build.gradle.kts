@@ -1,6 +1,5 @@
 plugins {
     id("com.android.application")
-    id("org.jetbrains.kotlin.android")
     id("com.google.devtools.ksp")
 }
 
@@ -74,9 +73,11 @@ android {
         targetCompatibility = JavaVersion.VERSION_17
     }
 
-    kotlinOptions {
-        jvmTarget = "17"
-    }
+    // AGP 9 built-in Kotlin (CI run 46458566267 proved the old
+    // `kotlinOptions { jvmTarget }` block is KGP DSL and does not
+    // exist under built-in Kotlin): AGP derives the Kotlin JVM
+    // target from compileOptions.targetCompatibility above (17).
+    // No kotlinOptions block, no org.jetbrains.kotlin.android plugin.
 
     buildFeatures {
         viewBinding = true
@@ -86,8 +87,11 @@ android {
 
 dependencies {
     // v1.0.2 dependency table (verified 2026-11-30, all latest STABLE —
-    // no alpha/beta/RC). core-ktx stays 1.18.0: 1.19.x needs
-    // minCompileSdk 37 and there is no SDK 37 platform.
+    // no alpha/beta/RC). Pins (coach 2026-11-30 17:09, SDK-36 compat —
+    // no android-37 platform exists yet, so libs needing
+    // minCompileSdk 37 stay on the last stable that works with 36):
+    // core-ktx 1.18.0 (not 1.19.x), OkHttp 5.4.0 (not 5.5.1),
+    // play-services-cast-framework 21.4.0 (not 23.0.0).
     implementation("androidx.core:core-ktx:1.18.0")
     implementation("androidx.appcompat:appcompat:1.8.0")
     implementation("com.google.android.material:material:1.14.0")
@@ -129,17 +133,19 @@ dependencies {
     ksp("androidx.room:room-compiler:2.8.5")
 
     // OkHttp — M3U/EPG/subtitle downloads, in-app updater, error reports.
-    implementation("com.squareup.okhttp3:okhttp:5.5.1")
+    // Pinned 5.4.0 (coach 17:09 — last stable compatible with SDK 36).
+    implementation("com.squareup.okhttp3:okhttp:5.4.0")
 
     // DNS-over-HTTPS (plan 12-ج): the selected DNS provider.
-    implementation("com.squareup.okhttp3:okhttp-dnsoverhttps:5.5.1")
+    implementation("com.squareup.okhttp3:okhttp-dnsoverhttps:5.4.0")
 
     // Media3 OkHttp data source (plan 12-ج + 12-ب): ExoPlayer's HTTP
     // through OkHttp, so it uses the selected DNS + the VLC User-Agent.
     implementation("androidx.media3:media3-datasource-okhttp:1.11.1")
 
     // Chromecast — Cast SDK (sender): cast video to TV, phone stays remote.
-    implementation("com.google.android.gms:play-services-cast-framework:23.0.0")
+    // Pinned 21.4.0 (coach 17:09): 23.0.0 needs minCompileSdk 37.
+    implementation("com.google.android.gms:play-services-cast-framework:21.4.0")
 
     // SMB — LAN browsing (jcifs-ng): NAS / Windows shares / FTP roots.
     implementation("eu.agno3.jcifs:jcifs-ng:2.1.10")

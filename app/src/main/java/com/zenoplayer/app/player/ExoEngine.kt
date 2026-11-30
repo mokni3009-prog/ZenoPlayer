@@ -21,9 +21,12 @@ import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.LoadControl
+import androidx.media3.exoplayer.analytics.AnalyticsListener
 import androidx.media3.exoplayer.dash.DashMediaSource
 import androidx.media3.exoplayer.hls.HlsMediaSource
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import androidx.media3.exoplayer.source.LoadEventInfo
+import androidx.media3.exoplayer.source.MediaLoadData
 import androidx.media3.exoplayer.source.MediaSource
 import androidx.media3.exoplayer.trackselection.AdaptiveTrackSelection
 import androidx.media3.exoplayer.trackselection.DefaultTrackSelector
@@ -44,6 +47,8 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import com.zenoplayer.app.DnsConfig
 import com.zenoplayer.app.VlcUserAgent
+import com.zenoplayer.app.sources.HttpRateLimit
+import com.zenoplayer.app.sources.ResponseDeadline
 import java.io.File
 import java.util.concurrent.TimeUnit
 import okhttp3.OkHttpClient
@@ -103,6 +108,39 @@ class ExoEngine(private val context: Context) : IPlayerEngine {
      *  Reset on STATE_READY (a successful play re-arms the retry)
      *  and on every fresh prepare() (a new item). */
     private var pendingHlsFallback = false
+    /**
+     * P-04 (OwnTV T-05): decoder-rebuild ladder — delays in ms for
+     * the 1st/2nd/3rd rebuild after a decoder-init failure, then
+     * the error is emitted (coordinator switches engine). Reset on
+     * every fresh prepare() and on STATE_READY.
+     */
+    private var decoderRetryCount = 0
+    private val decoderLadderMs = longArrayOf(500L, 1_500L, 3_000L)
+    /**
+     * P-06 (Easy Xtream T-14/T-15): rebuffers after the first READY.
+     * At 3, Auto quality drops to the lowest variant at once.
+     * [downshifted] survives applyQualityPolicy() calls.
+     */
+    private var rebufferCount = 0
+    private var hasReachedReady = false
+    private var downshifted = false
+    /**
+     * P-06 ABR caps (recomputed at prepare() and on READY, when a
+     * bandwidth estimate exists): Auto = highest variant at or
+     * below bandwidth × 0.8 (20% margin); no measurement yet =
+     * size capped at the screen or FHD, whichever is smaller.
+     */
+    private var abrMaxBitrate: Int? = null
+    private var abrMaxWidth = Int.MAX_VALUE
+    private var abrMaxHeight = Int.MAX_VALUE
+    /**
+     * P-12 (Easy Xtream T-13): bytes actually loaded this item
+     * (AnalyticsListener), for the slow-connection diagnosis.
+     */
+    private var bytesLoadedTotal = 0L
+    /** P-05: true once the first video frame rendered. */
+    private var firstFrameSeen = false
+    private var noVideoJob: Job? = null
 
     // Disk cache for timeshift / re-watch (technique 16).
     // G2 FIX (v1.0.2): the old code created a NEW SimpleCache on the
@@ -155,7 +193,8 @@ class ExoEngine(private val context: Context) : IPlayerEngine {
 
     private fun buildPlayer(
         headers: Map<String, String>,
-        useCache: Boolean
+        useCache: Boolean,
+        isLive: Boolean
     ): Pair<ExoPlayer, DataSource.Factory> {
         // HTTP through OkHttp (plan 12-ج + 12-ب): the selected DNS
         // (DNS-over-HTTPS to Cloudflare/Google — NEVER the network
@@ -183,8 +222,33 @@ class ExoEngine(private val context: Context) : IPlayerEngine {
         val okHttpClient = OkHttpClient.Builder()
             .dns(DnsConfig.currentDns)
             .addInterceptor(VlcUserAgent.userAgentInterceptor())
-            .connectTimeout(10, TimeUnit.SECONDS)
-            .readTimeout(10, TimeUnit.SECONDS)
+            // P-01: ResponseDeadline (4 s for headers, per hop).
+            .addInterceptor(ResponseDeadline.interceptor())
+            // P-02: 429 Retry-After (OwnTV T-02) — honour the
+            // server's wait literally, once, bounded to 30 s of
+            // sleep on the network thread. A longer demand is
+            // recorded (HttpRateLimit) for the tune-budget
+            // extension and the 429 surfaces as a network error.
+            .addInterceptor { chain ->
+                val first = chain.proceed(chain.request())
+                if (first.code != 429) return@addInterceptor first
+                val waitMs = HttpRateLimit.record(first)
+                if (waitMs in 1..30_000) {
+                    first.close()
+                    try {
+                        Thread.sleep(waitMs)
+                    } catch (_: InterruptedException) {
+                        Thread.currentThread().interrupt()
+                    }
+                    chain.proceed(chain.request())
+                } else {
+                    first
+                }
+            }
+            // P-11: player timeouts 8 s connect / 12 s read (Easy
+            // Xtream); live gets a direct 5 s connect (OwnTV).
+            .connectTimeout(if (isLive) 5 else 8, TimeUnit.SECONDS)
+            .readTimeout(12, TimeUnit.SECONDS)
             .followRedirects(true)
             .build()
         val httpFactory = OkHttpDataSource.Factory(okHttpClient)
@@ -231,7 +295,21 @@ class ExoEngine(private val context: Context) : IPlayerEngine {
             .build()
             .apply {
                 addListener(exoListener)
+                // P-12: count the bytes actually loaded (manifests +
+                // segments) for the slow-connection diagnosis.
+                addAnalyticsListener(bytesListener)
             } to dataSourceFactory
+    }
+
+    /** P-12: accumulate bytes loaded (all load types). */
+    private val bytesListener = object : AnalyticsListener {
+        override fun onLoadCompleted(
+            eventTime: AnalyticsListener.EventTime,
+            loadEventInfo: LoadEventInfo,
+            mediaLoadData: MediaLoadData
+        ) {
+            if (!released) bytesLoadedTotal += loadEventInfo.bytesLoaded
+        }
     }
 
     /** 16-bit PCM gain processor: multiplies samples, clamps to int16. */
@@ -284,8 +362,47 @@ class ExoEngine(private val context: Context) : IPlayerEngine {
             if (state == Player.STATE_READY) {
                 // P2: a successful play re-arms the one-shot HLS retry.
                 pendingHlsFallback = false
+                // P-04: a READY clears the decoder ladder.
+                decoderRetryCount = 0
+                // P-06: refresh the Auto ×0.8 cap now that a
+                // bandwidth estimate may exist; rebuffers count
+                // only after this first READY.
+                hasReachedReady = true
+                computeAbrCaps()
+                applyQualityPolicy()
+                // P-05: 8 s after READY, audio playing with a video
+                // track but no frame rendered = dead picture
+                // pipeline → hand over to the other engine.
+                noVideoJob?.cancel()
+                noVideoJob = scope.launch {
+                    delay(8_000)
+                    if (!released && player?.isPlaying == true &&
+                        hasVideoTrack() && !firstFrameSeen
+                    ) {
+                        _events.tryEmit(EngineEvent.NoVideo)
+                    }
+                }
                 publishTracks()
             }
+            if (state == Player.STATE_BUFFERING && hasReachedReady) {
+                // P-06: a BUFFERING after the start is a rebuffer.
+                // At 3 (Auto only) drop to the lowest variant now —
+                // the ABR downshift tunes the running engine, it
+                // never re-prepares or switches (coordinator rule 8).
+                rebufferCount++
+                if (rebufferCount == 3 && policy.allowAbrDownshift && !downshifted) {
+                    downshifted = true
+                    applyQualityPolicy()
+                }
+            }
+        }
+
+        override fun onRenderedFirstFrame() {
+            if (released) return
+            // P-05: a frame exists — the no-video watchdog stands down.
+            firstFrameSeen = true
+            noVideoJob?.cancel()
+            noVideoJob = null
         }
 
         override fun onIsPlayingChanged(isPlaying: Boolean) {
@@ -298,13 +415,37 @@ class ExoEngine(private val context: Context) : IPlayerEngine {
 
         override fun onPlayerError(error: PlaybackException) {
             if (released) return
+            // P-04 — decoder-rebuild ladder (OwnTV T-05): a decoder
+            // that fails to initialise is rebuilt (new player) after
+            // 0.5 / 1.5 / 3 s, up to 3 times. Like the P2 HLS retry,
+            // this is a below-coordinator rebuild, not a recovery
+            // re-prepare: the error only reaches the coordinator
+            // once the ladder is spent.
+            val source = currentSource
+            if (source != null &&
+                (error.errorCode == PlaybackException.ERROR_CODE_DECODER_INIT_FAILED ||
+                    error.errorCode == PlaybackException.ERROR_CODE_DECODER_QUERY_FAILED) &&
+                decoderRetryCount < decoderLadderMs.size
+            ) {
+                val waitMs = decoderLadderMs[decoderRetryCount]
+                decoderRetryCount++
+                scope.launch {
+                    delay(waitMs)
+                    if (!released && currentSource != null) {
+                        prepare(
+                            currentSource!!, currentStartPositionMs,
+                            forceHls = false, isDecoderRetry = true
+                        )
+                    }
+                }
+                return
+            }
             // P2 — one-shot HLS retry (Prysm): Media3 returns
             // ERROR_CODE_IO_UNSPECIFIED when a wrongly-typed source
             // tries to read an HLS stream as progressive. If the
             // MIME was unknown (null) and the URL looks like IPTV,
             // re-prepare ONCE with HLS forced. A second failure
             // reaches the user (no loop — the flag is already set).
-            val source = currentSource
             if (!pendingHlsFallback &&
                 error.errorCode == PlaybackException.ERROR_CODE_IO_UNSPECIFIED &&
                 source != null &&
@@ -317,8 +458,14 @@ class ExoEngine(private val context: Context) : IPlayerEngine {
             }
             pendingHlsFallback = false
             val cls = classify(error)
+            // P-12: attach the slow-connection diagnosis, if any.
+            val diagnosis = bandwidthDiagnosis(error)
             _state.value = EngineState.Error(cls, error.message ?: "ExoPlayer error")
-            _events.tryEmit(EngineEvent.Error(cls, error.message ?: "ExoPlayer error"))
+            _events.tryEmit(
+                EngineEvent.Error(
+                    cls, error.message ?: "ExoPlayer error", diagnosis
+                )
+            )
         }
 
         override fun onTracksChanged(tracks: Tracks) {
@@ -413,7 +560,12 @@ class ExoEngine(private val context: Context) : IPlayerEngine {
     }
 
     /** [forceHls] is the P2 retry: MIME forced to HLS, once. */
-    fun prepare(source: PlaySource, startPositionMs: Long, forceHls: Boolean) {
+    fun prepare(
+        source: PlaySource,
+        startPositionMs: Long,
+        forceHls: Boolean,
+        isDecoderRetry: Boolean = false
+    ) {
         // P5: never (re)build on a released engine — release()
         // cancels the coroutine scope, so a re-prepare here would
         // build a player with a dead position loop. The controller
@@ -424,6 +576,19 @@ class ExoEngine(private val context: Context) : IPlayerEngine {
         currentSource = source
         currentStartPositionMs = startPositionMs
         if (!forceHls) pendingHlsFallback = false
+        // Fresh prepare (not a decoder-ladder rebuild): the P-04 /
+        // P-06 / P-12 per-item counters restart here.
+        if (!isDecoderRetry) {
+            decoderRetryCount = 0
+            rebufferCount = 0
+            hasReachedReady = false
+            downshifted = false
+            bytesLoadedTotal = 0L
+        }
+        firstFrameSeen = false
+        noVideoJob?.cancel()
+        noVideoJob = null
+        computeAbrCaps()
         pendingSubtitleUri = source.subtitleUri
         // P1/C-5 — explicit MIME on the MAIN MediaItem (never rely on
         // Media3 inferring the type from the path extension: an
@@ -480,7 +645,7 @@ class ExoEngine(private val context: Context) : IPlayerEngine {
         // C-6: cache progressive VOD only — never live/HLS/DASH.
         val useCache = !source.isLive &&
             !StreamMime.isHlsMime(mime) && !StreamMime.isDashMime(mime)
-        val (p, dataSourceFactory) = buildPlayer(source.headers, useCache)
+        val (p, dataSourceFactory) = buildPlayer(source.headers, useCache, source.isLive)
         player = p
         surfaceView?.let { p.setVideoSurfaceView(it) }
         // C-5: build the HLS / DASH source EXPLICITLY (not via the
@@ -511,14 +676,84 @@ class ExoEngine(private val context: Context) : IPlayerEngine {
     }
 
     private fun applyQualityPolicy() {
-        val maxBr = if (policy.maxBitrate >= Int.MAX_VALUE.toLong()) Int.MAX_VALUE
+        // P-06: the policy caps are ceilings; the Auto ABR caps
+        // (bandwidth × 0.8, screen/FHD size) only ever lower them.
+        val policyBr = if (policy.maxBitrate >= Int.MAX_VALUE.toLong()) Int.MAX_VALUE
             else policy.maxBitrate.toInt()
+        val maxBr = minOf(policyBr, abrMaxBitrate ?: Int.MAX_VALUE)
+        val maxW = minOf(policy.maxWidth, abrMaxWidth)
+        val maxH = minOf(policy.maxHeight, abrMaxHeight)
         val params = trackSelector.buildUponParameters()
-            .setMaxVideoSize(policy.maxWidth, policy.maxHeight)
+            .setMaxVideoSize(maxW, maxH)
             .setMaxVideoBitrate(maxBr)
             .setForceHighestSupportedBitrate(!policy.allowAbrDownshift)
+            // P-06: after 3 rebuffers, Auto stays on the lowest
+            // variant for the rest of the item.
+            .setForceLowestBitrate(downshifted)
             .build()
         trackSelector.parameters = params
+    }
+
+    /**
+     * P-06 (Easy Xtream T-15): Auto ABR caps. With a bandwidth
+     * estimate: highest variant at or below estimate × 0.8, size
+     * capped at the screen. Without one (cold start): size capped
+     * at the screen or FHD, whichever is smaller — never an
+     * uncapped 4K guess on a phone.
+     */
+    private fun computeAbrCaps() {
+        val dm = context.resources.displayMetrics
+        val screenW = dm.widthPixels
+        val screenH = dm.heightPixels
+        val estimate = try {
+            bandwidthMeter.bitrateEstimate
+        } catch (_: Exception) {
+            0L
+        }
+        if (estimate > 0) {
+            val capped = (estimate * 0.8).toLong()
+                .coerceIn(300_000L, Int.MAX_VALUE.toLong())
+            abrMaxBitrate = capped.toInt()
+            abrMaxWidth = screenW
+            abrMaxHeight = screenH
+        } else {
+            abrMaxBitrate = null
+            abrMaxWidth = minOf(screenW, 1920)
+            abrMaxHeight = minOf(screenH, 1080)
+        }
+    }
+
+    /** P-05: does the current item have a video track at all? */
+    private fun hasVideoTrack(): Boolean {
+        val p = player ?: return false
+        return try {
+            p.currentTracks.groups.any { it.type == C.TRACK_TYPE_VIDEO }
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    /**
+     * P-12 (Easy Xtream T-13): slow-connection diagnosis. At least
+     * 80 KB were actually pulled, the measured throughput is under
+     * 1.5 Mbps, and there is NO HTTP error code — so the failure is
+     * the link, not the server. Returns the technical token (the
+     * controller maps it to a user message); null otherwise.
+     */
+    private fun bandwidthDiagnosis(e: PlaybackException): String? {
+        if (httpResponseCode(e) != null) return null
+        val estimate = try {
+            bandwidthMeter.bitrateEstimate
+        } catch (_: Exception) {
+            0L
+        }
+        return if (bytesLoadedTotal >= 80_000 && estimate > 0 &&
+            estimate < 1_500_000
+        ) {
+            "slow-connection"
+        } else {
+            null
+        }
     }
 
     private fun startPositionLoop() {

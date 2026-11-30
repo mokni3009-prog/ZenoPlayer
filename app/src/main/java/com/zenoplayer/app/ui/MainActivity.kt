@@ -55,6 +55,7 @@ class MainActivity : FullScreenActivity() {
     private enum class Tab { LIBRARY, TV, EXPLORER, FAVORITES }
 
     private lateinit var dao: com.zenoplayer.app.data.LibraryDao
+    private lateinit var db: com.zenoplayer.app.data.AppDatabase
     private lateinit var grid: RecyclerView
     private lateinit var emptyText: TextView
     private lateinit var resumeCard: View
@@ -67,6 +68,12 @@ class MainActivity : FullScreenActivity() {
     private var query = ""
     private var allItems: List<LibraryItemEntity> = emptyList()
     private var resumeItem: LibraryItemEntity? = null
+    /**
+     * P12 (Easy Xtream): "empty" is only shown AFTER the first
+     * library load completes — before that the list is "loading",
+     * not empty. Set once, in loadLibrary().
+     */
+    private var libraryLoaded = false
 
     /** Double-Back exit (root screen only): first Back shows a toast
      *  within a 2-second window; the second Back opens the exit
@@ -98,6 +105,7 @@ class MainActivity : FullScreenActivity() {
         super.onCreate(savedInstanceState)
         setContentView(R.layout.activity_main)
         dao = AppDatabase.get(this).libraryDao()
+        db = AppDatabase.get(this)
 
         grid = findViewById(R.id.posterGrid)
         emptyText = findViewById(R.id.emptyText)
@@ -354,6 +362,9 @@ class MainActivity : FullScreenActivity() {
                     ) else item
                 }
             allItems = merged
+            // P12: the first load is done — only now may the UI
+            // call the list "empty".
+            libraryLoaded = true
             // Hero Reprendre: the most recently watched item with a position.
             resumeItem = merged
                 .filter { it.resumePositionMs > 0 && it.durationMs > 0 }
@@ -387,7 +398,9 @@ class MainActivity : FullScreenActivity() {
             }
         }
         posterAdapter.submit(list)
-        emptyText.visibility = if (list.isEmpty()) View.VISIBLE else View.GONE
+        // P12: no false "empty" while the library is still loading.
+        val showEmpty = libraryLoaded && list.isEmpty()
+        emptyText.visibility = if (showEmpty) View.VISIBLE else View.GONE
         grid.visibility = if (list.isEmpty()) View.GONE else View.VISIBLE
     }
 
@@ -460,16 +473,40 @@ class MainActivity : FullScreenActivity() {
             if (single == true) {
                 openStreamUrl(url)
             } else {
+                // P1: adding a URL that is already imported
+                // re-imports INTO the same source (same id, stable
+                // item ids) instead of creating a duplicate source.
+                val existingId = try {
+                    withContext(Dispatchers.IO) { dao.sourceByUrl(url)?.id }
+                } catch (_: Exception) {
+                    null
+                }
                 importWithProgress { onProgress ->
-                    SourceImporter.importM3uUrl(name, url, dao, onProgress)
+                    SourceImporter.importM3uUrl(
+                        this@MainActivity, name, url, dao, db,
+                        existingId, onProgress
+                    )
                 }
             }
         }
     }
 
     private fun importLocalM3u(uri: Uri) {
-        importWithProgress { onProgress ->
-            SourceImporter.importLocalM3u(this, uri, dao, onProgress)
+        // P1: same file re-imports into the same source, when the
+        // stored URI still matches.
+        lifecycleScope.launch {
+            val existingId = try {
+                withContext(Dispatchers.IO) {
+                    dao.sourceByUrl(uri.toString())?.id
+                }
+            } catch (_: Exception) {
+                null
+            }
+            importWithProgress { onProgress ->
+                SourceImporter.importLocalM3u(
+                    this@MainActivity, uri, dao, db, existingId, onProgress
+                )
+            }
         }
     }
 
@@ -586,8 +623,20 @@ class MainActivity : FullScreenActivity() {
             Toast.makeText(this, R.string.list_add_failed, Toast.LENGTH_SHORT).show()
             return
         }
-        importWithProgress { onProgress ->
-            SourceImporter.importStalker(name, portalUrl, mac, dao, onProgress)
+        // P1: same portal + same MAC re-imports into the same source.
+        lifecycleScope.launch {
+            val existingId = try {
+                withContext(Dispatchers.IO) {
+                    dao.sourceByPortal(portalUrl, mac)?.id
+                }
+            } catch (_: Exception) {
+                null
+            }
+            importWithProgress { onProgress ->
+                SourceImporter.importStalker(
+                    name, portalUrl, mac, dao, db, existingId, onProgress
+                )
+            }
         }
     }
 

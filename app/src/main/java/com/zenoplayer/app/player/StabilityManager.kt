@@ -67,8 +67,19 @@ class StabilityManager(private val context: Context) {
 
         /** Freeze detection: no position movement while Playing. */
         const val WATCHDOG_FREEZE_MS = 8_000L
-        /** Prepare timeout: no event at all after prepare. */
-        const val PREPARE_TIMEOUT_MS = 20_000L
+        /**
+         * P-07 (Easy Xtream): start watchdog — no playback at all
+         * within 10 s of prepare. Was 20 s; 10 s is the measured
+         * value from the study, and the prepare-timeout path
+         * (coordinator rule 4: switch, never retry) stays the same.
+         */
+        const val PREPARE_TIMEOUT_MS = 10_000L
+        /**
+         * P-07 (Easy Xtream): rebuffer watchdog — one continuous
+         * BUFFERING stretch longer than 12 s. Paused in the
+         * background / on pause (the controller stops it there).
+         */
+        const val REBUFFER_TIMEOUT_MS = 12_000L
         /** Silent reconnect: retries before the user sees anything. */
         const val MAX_SILENT_RETRIES = 3
         /** Backoff between silent retries (ms), doubled each time. */
@@ -85,6 +96,7 @@ class StabilityManager(private val context: Context) {
 
     private var networkCallback: ConnectivityManager.NetworkCallback? = null
     private var watchdogJob: Job? = null
+    private var rebufferJob: Job? = null
 
     fun start() {
         val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
@@ -191,5 +203,29 @@ class StabilityManager(private val context: Context) {
     fun stopWatchdog() {
         watchdogJob?.cancel()
         watchdogJob = null
+    }
+
+    /**
+     * P-07 rebuffer watchdog: arms on BUFFERING, fires
+     * [onRebufferTimeout] only if the engine is STILL buffering
+     * after REBUFFER_TIMEOUT_MS. A recovery cancels it (the
+     * controller stops it on any state change, on pause and on
+     * stop) — a fresh BUFFERING stretch arms it again.
+     */
+    fun startRebufferWatchdog(
+        isBuffering: () -> Boolean,
+        onRebufferTimeout: () -> Unit
+    ) {
+        rebufferJob?.cancel()
+        rebufferJob = scope.launch {
+            delay(REBUFFER_TIMEOUT_MS)
+            if (isActive && isBuffering()) onRebufferTimeout()
+        }
+    }
+
+    /** Cancels the rebuffer watchdog (pause / stop / state change). */
+    fun stopRebufferWatchdog() {
+        rebufferJob?.cancel()
+        rebufferJob = null
     }
 }

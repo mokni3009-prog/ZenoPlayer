@@ -52,6 +52,8 @@ object HlsProbe {
 
     private val http = OkHttpClient.Builder()
         .addInterceptor(VlcUserAgent.userAgentInterceptor())
+        // P-01: ResponseDeadline (4 s for headers, per hop).
+        .addInterceptor(ResponseDeadline.interceptor())
         .dns(DnsConfig.currentDns)
         .connectTimeout(CONNECT_TIMEOUT_S, TimeUnit.SECONDS)
         .readTimeout(READ_TIMEOUT_S, TimeUnit.SECONDS)
@@ -92,7 +94,7 @@ object HlsProbe {
                 val body = resp.body?.byteStream()?.use { stream ->
                     val buf = ByteArray(MAX_PROBE_BYTES)
                     var read = 0
-                    var n: Int
+                    var n = 0
                     while (read < MAX_PROBE_BYTES &&
                         stream.read(buf, read, MAX_PROBE_BYTES - read)
                             .also { n = it } != -1

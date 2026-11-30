@@ -43,6 +43,19 @@ class ContentListActivity : FullScreenActivity() {
     private lateinit var emptyText: TextView
     private lateinit var titleView: TextView
 
+    /**
+     * P12 (Easy Xtream): "empty" is only shown AFTER the first
+     * load of this screen completes — before that the list is
+     * "loading", not empty. Each show*() sets it when its data
+     * arrives; showEmpty() gates every emptyText update on it.
+     */
+    private var contentLoaded = false
+
+    private fun showEmpty(isEmpty: Boolean) {
+        emptyText.visibility =
+            if (contentLoaded && isEmpty) View.VISIBLE else View.GONE
+    }
+
     private val posterAdapter = LibraryAdapter { openItem(it) }
     private val channelAdapter = ChannelAdapter { openItem(it) }
 
@@ -118,7 +131,8 @@ class ContentListActivity : FullScreenActivity() {
             }
             list.adapter = channelAdapter
             channelAdapter.submit(rows)
-            emptyText.visibility = if (rows.isEmpty()) View.VISIBLE else View.GONE
+            contentLoaded = true
+            showEmpty(rows.isEmpty())
         }
     }
 
@@ -131,7 +145,8 @@ class ContentListActivity : FullScreenActivity() {
                 dao.byKind(ContentKind.CHANNEL.name)
             }
             channelAdapter.submit(items)
-            emptyText.visibility = if (items.isEmpty()) View.VISIBLE else View.GONE
+            contentLoaded = true
+            showEmpty(items.isEmpty())
         }
     }
 
@@ -144,7 +159,8 @@ class ContentListActivity : FullScreenActivity() {
                 dao.byKind(ContentKind.FILM.name)
             }
             posterAdapter.submit(items)
-            emptyText.visibility = if (items.isEmpty()) View.VISIBLE else View.GONE
+            contentLoaded = true
+            showEmpty(items.isEmpty())
         }
     }
 
@@ -173,7 +189,8 @@ class ContentListActivity : FullScreenActivity() {
                     )
                 }
             channelAdapter.submit(series)
-            emptyText.visibility = if (series.isEmpty()) View.VISIBLE else View.GONE
+            contentLoaded = true
+            showEmpty(series.isEmpty())
         }
     }
 
@@ -211,7 +228,8 @@ class ContentListActivity : FullScreenActivity() {
                 )
             )
             channelAdapter.submit(rows)
-            emptyText.visibility = if (rows.isEmpty()) View.VISIBLE else View.GONE
+            contentLoaded = true
+            showEmpty(rows.isEmpty())
         }
     }
 

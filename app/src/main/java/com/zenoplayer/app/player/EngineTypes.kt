@@ -80,7 +80,23 @@ sealed class EngineEvent {
     data class TracksChanged(val audio: List<TrackInfo>, val subtitles: List<TrackInfo>) : EngineEvent()
     data class VideoSize(val width: Int, val height: Int) : EngineEvent()
     data class Stalled(val stalledMs: Long) : EngineEvent()
-    data class Error(val error: PlaybackError, val message: String) : EngineEvent()
+    /**
+     * P-12 diagnosis (technical token only, e.g. "slow-connection"):
+     * why the failure happened, when the engine can tell. Never a
+     * URL, never user data — the controller maps it to a message.
+     */
+    data class Error(
+        val error: PlaybackError,
+        val message: String,
+        val diagnosis: String? = null
+    ) : EngineEvent()
+    /**
+     * P-05: audio plays but no video frame arrived within 8 s of
+     * READY (OwnTV T-07). The picture pipeline is dead even though
+     * the position moves — the coordinator hands over to the other
+     * engine, like a freeze.
+     */
+    object NoVideo : EngineEvent()
 }
 
 /** The single snapshot the Controller keeps (plan §4 rule 7).

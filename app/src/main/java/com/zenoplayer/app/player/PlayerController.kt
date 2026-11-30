@@ -14,6 +14,7 @@ import androidx.media3.common.C
 import com.zenoplayer.app.Prefs
 import com.zenoplayer.app.report.ErrorReporter
 import com.zenoplayer.app.sources.HlsProbe
+import com.zenoplayer.app.sources.HttpRateLimit
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -116,6 +117,11 @@ class PlayerController(private val context: Context) {
     /** Last engine error class (enum name only — never a message
      *  that could carry a URL) for the GiveUp report (§20). */
     private var lastFailureReason: String? = null
+    /** P-12: last bandwidth diagnosis token ("slow-connection"). */
+    private var lastDiagnosis: String? = null
+    /** P-14: 60 s of continuous healthy playback reset the retry
+     *  ladder (coordinator.markHealthyReset). */
+    private var healthyJob: kotlinx.coroutines.Job? = null
     /** Exact HLS-probe failure, if any (C-8) — technical only. */
     private var lastProbeFailure: String? = null
     /** GiveUp is reported once per item (§20). */
@@ -188,6 +194,7 @@ class PlayerController(private val context: Context) {
             ?: EngineRouter.firstEngine(source, mode, EngineId.EXO)
         currentSource = source
         lastFailureReason = null
+        lastDiagnosis = null
         lastProbeFailure = null
         giveupReportedForItem = null
         snapshot = PlaybackSnapshot(
@@ -339,8 +346,19 @@ class PlayerController(private val context: Context) {
                             videoWidth = ev.width, videoHeight = ev.height
                         )
                     }
-                    is EngineEvent.Error -> onEngineError(ev.error, ev.message)
+                    is EngineEvent.Error -> {
+                        lastDiagnosis = ev.diagnosis
+                        onEngineError(ev.error, ev.message)
+                    }
                     is EngineEvent.Stalled -> onEngineError(PlaybackError.NETWORK, "Stalled")
+                    // P-05: audio without a video frame — the
+                    // coordinator hands over to the other engine.
+                    is EngineEvent.NoVideo -> {
+                        val action = coordinator.onSignal(
+                            StabilityCoordinator.Signal.NoVideo
+                        )
+                        executeStabilityAction(action)
+                    }
                 }
             }
         }
@@ -348,15 +366,56 @@ class PlayerController(private val context: Context) {
             eng.state.collect { st ->
                 _uiState.value = _uiState.value.copy(engineState = st)
                 when (st) {
-                    is EngineState.Playing -> setPhase("playing")
-                    is EngineState.Paused -> setPhase("paused")
-                    is EngineState.Buffering -> setPhase("preparing")
-                    else -> {}
+                    is EngineState.Playing -> {
+                        setPhase("playing")
+                        // P-14: healthy playback — arm the 60 s reset.
+                        armHealthyTimer()
+                        stability.stopRebufferWatchdog()
+                    }
+                    is EngineState.Paused -> {
+                        setPhase("paused")
+                        cancelHealthyTimer()
+                        stability.stopRebufferWatchdog()
+                    }
+                    is EngineState.Buffering -> {
+                        setPhase("preparing")
+                        cancelHealthyTimer()
+                        // P-07: one continuous BUFFERING stretch
+                        // longer than 12 s hands over (Stalled).
+                        stability.startRebufferWatchdog(
+                            isBuffering = {
+                                _uiState.value.engineState is EngineState.Buffering
+                            }
+                        ) {
+                            val action = coordinator.onSignal(
+                                StabilityCoordinator.Signal.Stalled
+                            )
+                            executeStabilityAction(action)
+                        }
+                    }
+                    else -> {
+                        cancelHealthyTimer()
+                        stability.stopRebufferWatchdog()
+                    }
                 }
                 if (st is EngineState.Error) onEngineError(st.error, st.message)
                 if (st is EngineState.Ended) onPlaybackEnded()
             }
         }.also { stateJob = it }
+    }
+
+    /** P-14: 60 s of continuous Playing reset the retry ladder. */
+    private fun armHealthyTimer() {
+        healthyJob?.cancel()
+        healthyJob = scope.launch {
+            delay(60_000)
+            coordinator.markHealthyReset()
+        }
+    }
+
+    private fun cancelHealthyTimer() {
+        healthyJob?.cancel()
+        healthyJob = null
     }
 
     private fun armPrepareTimeout(source: PlaySource, id: EngineId) {
@@ -457,6 +516,9 @@ class PlayerController(private val context: Context) {
     }
 
     private fun onEngineError(error: PlaybackError, message: String) {
+        // P-02: a 429 observed during this tune extends the tune
+        // budget by the server's wait (consumed here, once).
+        coordinator.extendTuneBudget(HttpRateLimit.takeLastRetryAfterMs())
         // EVERY stability decision goes through the coordinator (§34).
         // The same failure arrives twice (engine event AND engine
         // state) — the coordinator coalesces the second copy into the
@@ -467,6 +529,19 @@ class PlayerController(private val context: Context) {
         val action = coordinator.onSignal(
             StabilityCoordinator.Signal.EngineError(error, message)
         )
+        // P-08: 2nd consecutive error — warn the user that playback
+        // is unstable and a retry is running (Prysm's "dialog at
+        // 2", via the existing transient Toast channel — no new
+        // dialog UI, per the UI-freeze rule).
+        if (coordinator.consecutiveErrorCount() == 2) {
+            _events.tryEmit(
+                UiEvent.Toast(
+                    context.getString(
+                        com.zenoplayer.app.R.string.stability_second_error
+                    )
+                )
+            )
+        }
         executeStabilityAction(action)
     }
 
@@ -568,6 +643,8 @@ class PlayerController(private val context: Context) {
                 "error" to (lastFailureReason ?: "UNKNOWN")
             )
             lastProbeFailure?.let { extra["probeFailure"] = it }
+            // P-12: the diagnosis token rides in the report (no URL).
+            lastDiagnosis?.let { extra["diagnosis"] = it }
             ErrorReporter.report(
                 context, "playback-giveup",
                 "Playback failed after all retries and engine switch",
@@ -575,9 +652,14 @@ class PlayerController(private val context: Context) {
             )
         }
         stop()
-        _events.tryEmit(
-            UiEvent.Error(context.getString(com.zenoplayer.app.R.string.error_play))
-        )
+        // P-12: a slow link gets its own honest message instead of
+        // the generic playback error.
+        val errorText = if (lastDiagnosis == "slow-connection") {
+            context.getString(com.zenoplayer.app.R.string.error_slow_connection)
+        } else {
+            context.getString(com.zenoplayer.app.R.string.error_play)
+        }
+        _events.tryEmit(UiEvent.Error(errorText))
     }
 
     private fun restoreTrackSelection() {
@@ -606,6 +688,10 @@ class PlayerController(private val context: Context) {
     fun pause() {
         // Manual pause beats any pending automatic action (rule 1).
         coordinator.onSignal(StabilityCoordinator.Signal.UserPause)
+        // P-07/P-14: a pause stops both the rebuffer watchdog and
+        // the healthy-playback clock (continuity is broken).
+        cancelHealthyTimer()
+        stability.stopRebufferWatchdog()
         snapshot = snapshot.copy(
             positionMs = engine?.currentPositionMs() ?: snapshot.positionMs,
             wasPlaying = false
@@ -704,7 +790,9 @@ class PlayerController(private val context: Context) {
         prepareTimeoutJob?.cancel()
         eventJob?.cancel()
         stateJob?.cancel()
+        cancelHealthyTimer()
         stability.stopWatchdog()
+        stability.stopRebufferWatchdog()
         coordinator.stop()
         releaseCurrentEngine()
         abandonAudioFocus()

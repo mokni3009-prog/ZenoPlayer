@@ -331,4 +331,6 @@
     <string name="update_install">Installer</string>
     <string name="update_signature_failed">Mise à jour refusée : signature différente de l\'application installée.</string>
     <string name="report_failed">Rapport non envoyé — réessayez plus tard.</string>
+    <string name="stability_second_error">Lecture instable — nouvel essai en cours…</string>
+    <string name="error_slow_connection">Connexion trop lente pour ce flux — vérifiez votre connexion.</string>
 </resources>

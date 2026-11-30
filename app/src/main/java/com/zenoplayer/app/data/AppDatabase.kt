@@ -126,6 +126,12 @@ interface LibraryDao {
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertAll(items: List<LibraryItemEntity>)
+    // NOTE (P3/T12 pattern — REPLACE warning): the item upserts
+    // stay REPLACE only because library_items has NO foreign-key
+    // children today (no FK at all in this database). If a child
+    // table ever references library_items.id, REPLACE (= delete +
+    // insert) will wipe the children — switch to IGNORE + Update
+    // first, like upsertSource below.
 
     @Update
     suspend fun update(item: LibraryItemEntity)
@@ -147,6 +153,10 @@ interface LibraryDao {
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertEpgAll(programs: List<EpgProgramEntity>)
+    // NOTE (P3/T12 pattern): EPG upsert stays REPLACE only because
+    // epg_programs has NO foreign-key children. Same rule as the
+    // item upserts above — never add a child table without
+    // switching this to IGNORE + Update first.
 
     @Query("SELECT COUNT(*) FROM epg_programs WHERE sourceId = :sourceId")
     suspend fun countEpg(sourceId: String): Int
@@ -163,8 +173,67 @@ interface LibraryDao {
     @Query("SELECT * FROM playlist_sources ORDER BY name")
     suspend fun sources(): List<PlaylistSourceEntity>
 
-    @Insert(onConflict = OnConflictStrategy.REPLACE)
-    suspend fun upsertSource(source: PlaylistSourceEntity)
+    // P3 (Prysm + OwnTV): NO REPLACE on the source row — REPLACE in
+    // SQLite is delete + insert, and a delete on a row with
+    // dependents wipes them (the Zeno TV R-00A pattern). The row is
+    // inserted with IGNORE (returns -1 on conflict) and updated
+    // separately; callers run both inside one transaction (see
+    // SourceImporter.upsertSourceSafe). New rows insert normally.
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
+    suspend fun insertSourceIgnore(source: PlaylistSourceEntity): Long
+
+    @Update
+    suspend fun updateSource(source: PlaylistSourceEntity)
+
+    /** P1/P12: a source by id, or null (never throws / never !!). */
+    @Query("SELECT * FROM playlist_sources WHERE id = :id LIMIT 1")
+    suspend fun sourceById(id: String): PlaylistSourceEntity?
+
+    /** P1: the source that already imports this URL (reimport). */
+    @Query("SELECT * FROM playlist_sources WHERE url = :url LIMIT 1")
+    suspend fun sourceByUrl(url: String): PlaylistSourceEntity?
+
+    /** P1 (Stalker): same portal URL + same MAC = same source. */
+    @Query(
+        "SELECT * FROM playlist_sources WHERE url = :url AND mac = :mac LIMIT 1"
+    )
+    suspend fun sourceByPortal(url: String, mac: String): PlaylistSourceEntity?
+
+    /** P9: reimport into a disabled source re-enables it. */
+    @Query("UPDATE playlist_sources SET enabled = :enabled WHERE id = :id")
+    suspend fun setSourceEnabled(id: String, enabled: Boolean)
+
+    /**
+     * P5: orphan candidates for the boot sweep — a source whose
+     * import never completed (all counts still 0). A genuinely
+     * empty list is swept too: it has nothing to show, and the
+     * sweep only runs at app start, never during an import.
+     */
+    @Query(
+        "SELECT * FROM playlist_sources WHERE channelCount = 0 " +
+            "AND filmCount = 0 AND seriesCount = 0 AND epgProgramCount = 0"
+    )
+    suspend fun orphanSources(): List<PlaylistSourceEntity>
+
+    /**
+     * P2: user state (favorites / resume / watched) of ONE source,
+     * for the reimport snapshot + relink. Only rows that actually
+     * carry user state are read — never the whole source.
+     */
+    @Query(
+        "SELECT id, favorite, resumePositionMs, watched " +
+            "FROM library_items WHERE sourceId = :sourceId " +
+            "AND (favorite = 1 OR resumePositionMs > 0 OR watched = 1)"
+    )
+    suspend fun userStateBySource(sourceId: String): List<UserStateRow>
+
+    /** P8: watch history of one source's items (history has no
+     *  sourceId of its own — joined through the item ids). */
+    @Query(
+        "DELETE FROM watch_history WHERE itemId IN " +
+            "(SELECT id FROM library_items WHERE sourceId = :sourceId)"
+    )
+    suspend fun deleteHistoryBySource(sourceId: String)
 
     @Query("DELETE FROM playlist_sources WHERE id = :id")
     suspend fun deleteSource(id: String)
@@ -179,13 +248,28 @@ interface LibraryDao {
     suspend fun clearHistory()
 }
 
+/** P2: user state of one library row (favorites / resume /
+ *  watched), read for the reimport snapshot + relink. Plain row
+ *  class for the subset query — not an entity. */
+data class UserStateRow(
+    val id: String,
+    val favorite: Boolean,
+    val resumePositionMs: Long,
+    val watched: Boolean
+)
+
 @Database(
     entities = [
         LibraryItemEntity::class, PlaylistSourceEntity::class,
         WatchHistoryEntity::class, EpgProgramEntity::class
     ],
     version = 3,
-    exportSchema = false
+    // P6 (OwnTV + Easy Xtream): the schema is EXPORTED (generated
+    // into app/schemas at build time) and every version bump gets
+    // a real Migration. fallbackToDestructiveMigration() is gone
+    // for good — a failed migration must surface as an error to
+    // fix, never as a silently wiped library.
+    exportSchema = true
 )
 abstract class AppDatabase : RoomDatabase() {
     abstract fun libraryDao(): LibraryDao

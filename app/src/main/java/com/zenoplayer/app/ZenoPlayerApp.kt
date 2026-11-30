@@ -51,6 +51,20 @@ class ZenoPlayerApp : Application() {
         // Both are background work now; onCreate returns immediately.
         ErrorReporter.checkPreviousSession(this)
         ErrorReporter.flushPendingReports(this)
+        // (4b) P5 boot sweep: delete orphan sources — rows whose
+        // import never completed (all counts still 0, e.g. the app
+        // died mid-import). Background thread, fire-and-forget;
+        // onCreate never waits on the database.
+        Thread {
+            try {
+                val db = AppDatabase.get(this)
+                kotlinx.coroutines.runBlocking {
+                    com.zenoplayer.app.data.SourceImporter
+                        .sweepOrphanSources(db)
+                }
+            } catch (_: Exception) {
+            }
+        }.start()
         // (5) The rest of the initialisation (database warms lazily
         // on first use; the update check stays manual, in Settings).
     }
